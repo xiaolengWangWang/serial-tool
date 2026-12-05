@@ -108,6 +108,7 @@ type UnifiedRecorder struct {
 	closed bool
 	fatalErr error
 	failedBatch []UnifiedEvent
+	outcomeUnknown int64
 	done chan struct{}
 	accepted atomic.Int64
 	rejectedFull atomic.Int64
@@ -133,6 +134,13 @@ func (r *UnifiedRecorder) Enqueue(event UnifiedEvent) EnqueueResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed || r.fatalErr != nil { r.rejectedClose.Add(1); return EnqueueClosed }
+	// Enqueue transfers ownership to the recorder. Callers may immediately reuse
+	// their receive buffer, so the queued payload must be an immutable copy.
+	event.Payload = append([]byte(nil), event.Payload...)
+	if event.RTTUS != nil {
+		value := *event.RTTUS
+		event.RTTUS = &value
+	}
 	select {
 	case r.queue <- event: r.accepted.Add(1); return EnqueueAccepted
 	default: r.rejectedFull.Add(1); return EnqueueFull
@@ -145,15 +153,23 @@ type RecorderStats struct {
 	RejectedClose int64
 	Committed int64
 	Uncommitted int64
+	FailedBatch int64
+	OutcomeUnknown int64
 	QueueDepth int
 	QueueCapacity int
 }
 
 func (r *UnifiedRecorder) Stats() RecorderStats {
 	r.mu.Lock()
-	uncommitted:=int64(len(r.failedBatch))
+	failed := int64(len(r.failedBatch))
+	unknown := r.outcomeUnknown
 	r.mu.Unlock()
-	return RecorderStats{Accepted:r.accepted.Load(),RejectedFull:r.rejectedFull.Load(),RejectedClose:r.rejectedClose.Load(),Committed:r.committed.Load(),Uncommitted:uncommitted,QueueDepth:len(r.queue),QueueCapacity:cap(r.queue)}
+	accepted, committed := r.accepted.Load(), r.committed.Load()
+	return RecorderStats{
+		Accepted: accepted, RejectedFull: r.rejectedFull.Load(), RejectedClose: r.rejectedClose.Load(),
+		Committed: committed, Uncommitted: accepted - committed, FailedBatch: failed,
+		OutcomeUnknown: unknown, QueueDepth: len(r.queue), QueueCapacity: cap(r.queue),
+	}
 }
 
 func (r *UnifiedRecorder) fatalError() error {
@@ -169,13 +185,26 @@ func (r *UnifiedRecorder) run() {
 	batch:=make([]UnifiedEvent,0,r.batchSize)
 	flush:=func() bool {
 		if len(batch)==0 { return true }
-		ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
-		err:=r.db.InsertEventsBatch(ctx,batch)
-		cancel()
+		var err error
+		outcomeUnknown := false
+		for attempt := 0; attempt < 3; attempt++ {
+			ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+			err=r.db.InsertEventsBatch(ctx,batch)
+			cancel()
+			if err==nil { break }
+			var batchErr *BatchWriteError
+			if errors.As(err,&batchErr) && batchErr.Stage=="commit" {
+				outcomeUnknown=true
+				break // Never replay a batch whose commit outcome cannot be established.
+			}
+			if attempt==2 || !isRetryableSQLiteError(err) { break }
+			time.Sleep(time.Duration(50*(1<<attempt))*time.Millisecond)
+		}
 		if err!=nil {
 			r.mu.Lock()
 			r.fatalErr=fmt.Errorf("SQLite 批量写入失败（%d 条待核对）：%w",len(batch),err)
 			r.failedBatch=append(r.failedBatch,batch...)
+			if outcomeUnknown { r.outcomeUnknown += int64(len(batch)) }
 			r.mu.Unlock()
 			return false
 		}
@@ -218,4 +247,32 @@ func (r *UnifiedRecorder) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("等待 SQLite 写入队列排空超时：%w；队列中仍有 %d 条",ctx.Err(),len(r.queue))
 	}
+}
+
+
+// FailedEvents returns a defensive copy of the batch retained after a fatal
+// write failure. The caller can persist it to a recovery sidecar before exit.
+func (r *UnifiedRecorder) FailedEvents() []UnifiedEvent {
+	if r == nil { return nil }
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]UnifiedEvent, len(r.failedBatch))
+	for i, event := range r.failedBatch {
+		out[i] = event
+		out[i].Payload = append([]byte(nil), event.Payload...)
+		if event.RTTUS != nil {
+			value := *event.RTTUS
+			out[i].RTTUS = &value
+		}
+	}
+	return out
+}
+
+func isRetryableSQLiteError(err error) bool {
+	if err == nil { return false }
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "database is locked") ||
+		strings.Contains(message, "database is busy") ||
+		strings.Contains(message, "sqlite_busy") ||
+		strings.Contains(message, "sqlite_locked")
 }
