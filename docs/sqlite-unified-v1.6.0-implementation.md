@@ -1,57 +1,94 @@
 # CommBox / VirtualCOM — SQLite 统一数据库 v1.6.0 实施记录
 
-> 本文跟踪 `serial-tool` 仓库的实际实施与验收状态。设计规范来自《工业调试工具系列 SQLite 统一数据库设计报告 v1.6》。本文件不把计划项描述为已完成。
+> 本文只记录 `xiaolengWangWang/serial-tool` 的实际代码状态。设计依据为《工业调试工具系列 SQLite 统一数据库设计报告 v1.6》。计划、代码已提交、CI 通过和生产路径已接入是不同状态，不混写。
 
-## 范围与兼容原则
+## 范围与发布约束
 
-- 仓库：`xiaolengWangWang/serial-tool`。
-- 适用组件：CommBox 与 VirtualCOM 数据采集记录。
-- 不扩展到 Modbus AI Studio、S7 AI Studio 或 OPC UA AI Studio。
-- 保留现有 `serial-data-*.sqlite3`、`commbox-settings.sqlite3` 与现有数据库分析入口；迁移必须可重复执行，旧库只读分析不能被破坏。
-- 数据库规范版本为 `v1.6.0`；产品版本与数据库规范版本独立管理，完成验收后再确定下一产品 SemVer。
-- 先在独立分支实现、测试和审查，不直接修改 `main`，不提前创建正式 tag。
+- 仅修改 `xiaolengWangWang/serial-tool`，不修改 Modbus、S7 或 OPC UA 项目。
+- 适用 CommBox 与 VirtualCOM。
+- 数据库规范版本：v1.6.0；产品版本另行按 SemVer 管理。
+- 只在独立开发分支实施；代码、测试和安装包验收完成前，不合并 `main`、不创建正式 tag。
+- 历史 `serial-data-*.sqlite3` 文件必须保持可读；旧库转换在独立目标文件中完成，不原位破坏旧库。
 
-## v1.6 目标
+## v1.6.0 目标
 
-1. 统一 `modernc.org/sqlite v1.60.1`，使用驱动名 `sqlite`。
-2. 单写连接池和有界只读连接池；连接池分别配置 WAL、foreign_keys、busy_timeout、query_only、synchronous 与连接回收。
-3. 写入队列容量 4096；每批最多 100 条；最长等待 150ms。队满拒收新记录并统计，不阻塞串口收发线程。
-4. 采用 `schema_migrations`、`sessions`、`events`、`event_payloads`；`session_uid` 跨卷稳定，整数 ID 仅在单卷内有效。
-5. 事件热表不携带原始 BLOB；原始报文按需从冷表读取。
-6. 按 50,000,000 字节逻辑数据库阈值滚动；先创建并验证新卷，再切换写入；旧卷 checkpoint 不完整时保留数据库及 WAL。
-7. 异步归档，默认 gzip，SHA-256 校验；归档默认保留 10 份，解压缓存默认 3 份。
-8. 关闭时停止接收、排空已接收队列、提交最后一批并返回错误；不把 accepted 当作 committed。
-9. 提供大小不超过 100,000 字节的 `.ai.json`；默认脱敏设备地址和原始载荷。
-10. AI 查询只允许受限查询接口，不向模型暴露任意 SQL 写权限。
+1. `modernc.org/sqlite v1.60.1`，驱动名 `sqlite`。
+2. 单写连接池、有界只读连接池；WAL、foreign_keys、busy_timeout、query_only、StrictPragmas。
+3. 4096 条有界写队列；100 条或 150ms 批量提交；队满拒收必须可观测。
+4. `schema_migrations`、`sessions`、`events`、`event_payloads`；跨卷会话用 `session_uid` 关联。
+5. 热表不存原始 BLOB；原始字节按需从 `event_payloads` 读取。
+6. 50,000,000 字节逻辑阈值切卷；先准备和验证新卷，再切换。
+7. 异步归档、gzip、SHA-256 校验；默认保留 10 份归档、3 份解压缓存。
+8. 关闭时停止接收、排空队列、提交末批并返回未提交错误。
+9. 本地 `.ai.json`，默认 100,000 字节上限和敏感字段脱敏。
+10. AI 只使用受限只读查询，不允许任意 SQL 写操作。
 
-## 现状基线（实施前）
+## 当前代码基线
 
-- SQLite 驱动为 `modernc.org/sqlite v1.57.0`。
-- `core/storage.go` 使用单一 `*sql.DB` 与同步逐条 INSERT；单个 Store mutex 同时保护采集、会话和查询。
-- 采集表为 `sessions` 与 `received_data`，原始 BLOB 和文本位于同一表。
-- 按日期及 100 MiB 数据库族大小滚动；尚无 v1.6 批量写队列、50 MB 新卷切换与已验证归档流程。
-- `core/database_analysis.go` 依赖旧 `received_data` schema；迁移期间必须继续支持旧库分析。
+- 驱动已升级为 `modernc.org/sqlite v1.60.1`。
+- Go 模块依赖已按 `go mod tidy` 结果同步；Windows/Linux 的换行规范已固定。
+- 原生产存储仍位于 `core/storage.go`：同步逐条写入旧版 `sessions` / `received_data`，当前使用的滚动阈值仍是旧实现。
+- `core/database_analysis.go` 当前仍按旧版 `received_data` schema 查询。
+- 因此，新 Schema 与迁移工具目前属于独立底层能力，尚未接入 Engine 的生产收发路径；不能宣称 v1.6.0 已端到端完成。
 
-## 分阶段实施
+## 分阶段实施与真实状态
 
-| 阶段 | 内容 | 验收 |
+| 阶段 | 目标 | 当前状态 |
 |---|---|---|
-| 1 | 驱动升级、连接池配置、CI 基线 | Linux race 与 Windows 测试 |
-| 2 | 新 schema、版本迁移、旧库兼容 | 空库/旧库/重复迁移/中断恢复测试 |
-| 3 | 4096 队列、100 条批次、150ms flush、计数和关闭排空 | 队满、部分失败、关闭、竞态测试 |
-| 4 | 热冷分离、会话跨卷 UID、游标查询、FTS5 | 分卷关联、FTS 增删改与重建 |
-| 5 | 50 MB 预建新卷、WAL checkpoint、异步 gzip、SHA-256 | checkpoint busy、归档损坏、恢复测试 |
-| 6 | AI 诊断包、只读受限查询 | 脱敏、100 KB 字节上限、SQL 注入测试 |
-| 7 | 压测与正式发版 | 10,000 条/秒突发测试、Windows GUI 与真实串口验证 |
+| 1 | 驱动升级、模块一致性、Linux Race / Windows CI | **已通过**：Run 47514579171 |
+| 2A | 新库 Schema、版本迁移、索引、FTS5、触发器和视图 | 已提交代码；等待本轮完整 CI |
+| 2B | 旧库只读识别、复制迁移、载荷校验和目标发布保护 | 已提交代码；等待本轮完整 CI |
+| 2C | 单写池、有界只读池、StrictPragmas、读写回调 | 已提交代码；等待本轮完整 CI |
+| 2D | 新 Store 接入生产收发、旧库与新库统一历史分析 | **未完成** |
+| 3 | 4096 队列、100 条批次、150ms flush、关闭排空和失败批次保留 | 未实施 |
+| 4 | 热冷数据生产写入、跨卷 UID、游标、FTS 查询接入 | 未实施 |
+| 5 | 50 MB 预建切卷、WAL checkpoint、异步归档和恢复 | 未实施 |
+| 6 | `.ai.json`、脱敏和受限 AI 查询 | 未实施 |
+| 7 | 10,000 条/秒压测、Windows GUI、真实串口验收和正式发版 | 未实施 |
 
-## 当前实施记录
+### 已提交的阶段 2A：Schema
 
-- 阶段 1：SQLite 1.60.1 与 CI 基线已提交；首次 CI 暴露现代c SQLite 间接依赖图需同步更新，已按系列仓库 v1.60.1 依赖版本修正，等待复验。
-- 阶段 2：新增独立 v1.6 数据库打开器、单写/有界只读池、StrictPragmas、版本化 STRICT schema、索引/FTS5/触发器/视图及旧库只读导入器。
-- 旧库迁移采用新目标库导入，不原位改名或覆盖旧表；导入按源文件 SHA-256 指纹防重复，迁移期间检测源文件变化，原始 BLOB 分离写入 event_payloads。
-- 阶段 2 测试已新增：空库建表、只读池、旧库目标保护、带/不带扩展列的历史库导入、载荷校验、FTS、幂等和源文件变更保护；CI 通过前不标记验收完成。
-- 阶段 3：新增 `UnifiedEvent`、`InsertEventsBatch` 与 `UnifiedRecorder`；队列 4096、批量 100、150ms 刷新、接收/拒收/提交计数、关闭排空与失败批次留存。新增批事务、冷热分离、RTT 微秒精度、队列容量、并发关闭等测试；Linux Race 与 Windows 测试已通过。
-- 阶段 3 尚未接入 Engine 的生产收发路径；现有 `Store.Record` 和虚拟串口记录仍使用旧表，必须在下一阶段完成统一存储切换与 UI 历史查询兼容后，才算端到端完成。
-- 阶段 4：新增 `QueryEventsCursor`、`GetEventPayload`、`SearchEventsFTS`；列表查询仅读热表、载荷按分卷与事件 ID 单独读取、游标校验分卷归属、FTS 参数绑定及 500 条硬上限。Linux Race 与 Windows 全量测试已通过。
-- 阶段 4 尚未完成多卷管理器、跨卷汇总和 UI 历史记录页面切换；现有 Engine 生产收发路径仍需切换到 v1.6 Recorder。
-- 阶段 5–7 尚未实施。
+代码：`core/recorder/schema.go`
+
+- `CurrentSchemaVersion = 1`，建立 `schema_migrations`。
+- 建立 STRICT `sessions`、`events`、`event_payloads`。
+- 建立会话、事件索引，FTS5 外部内容索引、维护触发器和三个管理视图。
+- `Migrate` 只初始化空库或验证已知 v1.6 库；检测到旧 `received_data` 库时拒绝原位迁移；未知或未来 schema 不自动覆盖。
+
+### 已提交的阶段 2B：旧库迁移
+
+代码：`core/recorder/legacy_migrate.go`
+
+- `DetectSchema` 只读识别旧库与 v1.6 库。
+- `MigrateLegacyFile` 将已关闭、已检查点的旧库复制到独立目标文件；源文件以只读方式打开。
+- 将旧会话映射为稳定 `session_uid`；将旧报文拆分为热表 `events` 与冷表 `event_payloads`。
+- 迁移后重建 FTS，核对会话/事件/载荷数量、载荷字节数、载荷 SHA-256、integrity_check 和 foreign_key_check。
+- 目标库执行 WAL checkpoint 并关闭后，以不覆盖既有目标的方式发布。
+- 如果源库存在非空 WAL/SHM 文件，迁移会拒绝执行；必须先确保旧库已关闭并完成检查点。
+- 当前 SHA-256 是原始载荷序列的摘要，不是整个 SQLite 文件的摘要；本实现尚未做生产数据批量迁移演练。
+
+### 已提交的阶段 2C：连接池
+
+代码：`core/recorder/pools.go`
+
+- 单写连接池：最大连接数 1。
+- 桌面读池：最大连接数不超过 4，空闲连接不超过 2，空闲回收 5 分钟。
+- Web 读池配置作为通用 Profile 保留；本次 CommBox 生产路径仍是桌面应用。
+- 写池启用 WAL、foreign_keys、busy_timeout、synchronous=NORMAL；读池使用只读 URI 与 query_only。
+- 使用 `sqlite.StrictPragmas(true)`；`WithRead` 默认 3 秒并要求在回调内消费、关闭 Rows；`WithWrite` 只有提交成功才返回成功。
+- 当前池尚未替换 `core/storage.go` 中的旧 Store。
+
+## 本轮验收门槛
+
+- Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...`。
+- Windows：`go test -count=1 -timeout=10m ./...`。
+- Schema 测试：空库初始化、重复迁移、外键、FTS、计数器、视图、旧库拒绝原位迁移、未来版本保护。
+- 旧库迁移测试：源文件不变、目标文件不覆盖、WAL 未检查点拒绝、载荷数量/长度/SHA-256 一致、Windows 与 Unix URI。
+- 任何一项失败都先修复再复验；CI 全绿也只代表已提交代码通过自动化测试，不代表生产收发路径已经切换。
+
+## 下一步
+
+1. 等待阶段 2A–2C 本轮 Linux Race 与 Windows CI 完成，修复所有失败。
+2. 将 `core/storage.go` 的会话和报文写入切换到 v1.6 Recorder；采集线程只做有界入队，不执行 SQLite 写入。
+3. 将 `core/database_analysis.go` 改为同时读取旧版与 v1.6 schema，历史旧库只读。
+4. 完成生产路径集成和旧库兼容测试后，再进入批量异步写入阶段。
