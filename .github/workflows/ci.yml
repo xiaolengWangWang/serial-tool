@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -36,3 +37,20 @@ jobs:
       - name: Windows tests including native GUI layout
         if: runner.os == 'Windows'
         run: go test -count=1 -timeout=5m ./...
+      - name: Build verified Windows preview packages
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
+          if (!$version) { throw 'Missing version constant' }
+          ./scripts/build-release.ps1 -SkipTagCheck
+          New-Item -ItemType Directory -Force build/release | Out-Null
+          Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
+          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel 5
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: commbox-windows-preview-${{ github.sha }}
+          compression-level: 0
+          path: build/release/*
+          if-no-files-found: error
