@@ -44,6 +44,8 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      - name: Static checks
+        run: go vet ./...
       - name: Test
         run: go test -count=1 -timeout=5m ./...
       - name: Build Windows
@@ -75,6 +77,22 @@ jobs:
           compression-level: 0
           path: build/release/*
           if-no-files-found: error
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Static checks
+        run: go vet ./...
+      - name: Race tests
+        run: go test -race -count=1 -timeout=8m ./...
   android:
     if: inputs.scope == 'all' || inputs.scope == 'windows-android'
     runs-on: ubuntu-24.04
@@ -126,7 +144,14 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
-          version_code=$(git rev-list --count HEAD)
+          [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
+          major=$((10#${BASH_REMATCH[1]}))
+          minor=$((10#${BASH_REMATCH[2]}))
+          patch=$((10#${BASH_REMATCH[3]}))
+          (( major >= 1 && major <= 2099 && minor < 1000 && patch < 1000 ))
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          legacy_code=$(git rev-list --count v0.11.10)
+          (( version_code > legacy_code && version_code <= 2100000000 ))
           gradle --build-cache -p apps/android :app:assembleRelease -PreleaseVersion="$version" -PreleaseVersionCode="$version_code"
           apk=$(find apps/android/app/build/outputs/apk/release -name '*.apk' -print -quit)
           test -n "$apk"
@@ -143,8 +168,8 @@ jobs:
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && inputs.publish && needs.build.result == 'success' && (inputs.scope == 'windows' || needs.android.result == 'success') }}
-    needs: [build, android]
+    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'windows' || needs.android.result == 'success') }}
+    needs: [build, race, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -186,5 +211,4 @@ jobs:
           # 标题取发布说明第一行:"# CommBox v0.11.3 — 软件内更新" → "CommBox v0.11.3 · 软件内更新"
           title=$(head -n 1 "docs/releases/release-$tag.md" | sed 's/^# *//; s/ — / · /')
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
-          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "$title" --notes-file build/release-notes.md build/release/*
-          gh release edit "$tag" --draft=false --latest
+          bash scripts/publish-verified-release.sh "$tag" "$GITHUB_SHA" "$title" build/release-notes.md build/release

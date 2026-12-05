@@ -6,6 +6,14 @@ on:
         description: Existing release tag
         required: true
         type: string
+      scope:
+        description: Original build scope
+        type: choice
+        options:
+          - windows
+          - windows-android
+          - all
+        default: windows
       source_run_id:
         description: Completed build run with release artifacts
         required: true
@@ -13,9 +21,13 @@ on:
 permissions:
   actions: read
   contents: write
+concurrency:
+  group: commbox-release
+  cancel-in-progress: false
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,22 +45,43 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          RELEASE_SCOPE: ${{ inputs.scope }}
         run: |
           set -euo pipefail
-          tag_sha=$(git rev-parse "$RELEASE_TAG^{commit}")
-          source_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" --jq .head_sha)
-          test "$tag_sha" = "$source_sha"
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          tag_sha=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")
+          jq -e --arg sha "$tag_sha" '.head_sha == $sha and .path == ".github/workflows/release.yml" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")' <<< "$run"
+          jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" | jq '[.[].jobs[]]')
+          # A failed publish job is recoverable only when every required build succeeded.
+          jq -e --arg scope "$RELEASE_SCOPE" '
+            ([.[] | select(.name == "release" and (.conclusion == "success" or .conclusion == "failure"))] | length) == 1
+            and ([.[] | select(.name == "race" and .conclusion == "success")] | length) == 1
+            and ([.[] | select(.name | startswith("build ("))] | length) == (if $scope == "all" then 5 else 1 end)
+            and ([.[] | select(.name | startswith("build (")) | select(.conclusion != "success")] | length) == 0
+            and ([.[] | select(.name == "build (windows-2025, windows-amd64)" and .conclusion == "success")] | length) == 1
+            and ([.[] | select(.name == "android" and .conclusion == (if $scope == "windows" then "skipped" else "success" end))] | length) == 1
+          ' <<< "$jobs"
           version=${RELEASE_TAG#v}
           test "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)" = "$version"
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
-          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64.7z" "CommBox-$version-Windows-x64-GUI.zip" "CommBox-$version-Windows-x64-GUI.7z" "CommBox-$version-Android.apk" CommBox-Manual.md; do
+          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64.7z" "CommBox-$version-Windows-x64-GUI.zip" "CommBox-$version-Windows-x64-GUI.7z" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
+          if [[ "$RELEASE_SCOPE" == all ]]; then
+            for asset in "CommBox-$version-macOS-AppleSilicon.dmg" "CommBox-$version-macOS-Intel.dmg" commbox-linux-amd64 commbox-linux-arm64 "CommBox-$version-Linux-amd64.tar.gz" "CommBox-$version-Linux-arm64.tar.gz"; do
+              test -s "build/release/$asset"
+            done
+          fi
+          if [[ "$RELEASE_SCOPE" != windows ]]; then
+            test -s "build/release/CommBox-$version-Android.apk"
+          fi
           (cd build/release && sha256sum * > SHA256SUMS.txt)
           cp "docs/releases/release-$RELEASE_TAG.md" build/release-notes.md
           printf '\n## SHA256\n\n```text\n' >> build/release-notes.md
           cat build/release/SHA256SUMS.txt >> build/release-notes.md
           printf '```\n' >> build/release-notes.md
           title=$(head -n 1 "docs/releases/release-$RELEASE_TAG.md" | sed 's/^# *//; s/ — / · /')
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "$title" --notes-file build/release-notes.md build/release/*
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          case "$title" in "CommBox $RELEASE_TAG"*) ;; *) echo "Invalid release title"; exit 1 ;; esac
+          bash scripts/publish-verified-release.sh "$RELEASE_TAG" "$tag_sha" "$title" build/release-notes.md build/release
