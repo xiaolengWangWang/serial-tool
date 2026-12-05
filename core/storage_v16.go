@@ -225,6 +225,22 @@ func sqliteTableColumns(ctx context.Context, q sqliteQueryer, table string) (map
 	return columns, rows.Err()
 }
 
+
+type BatchWriteError struct {
+	Stage string
+	Err   error
+}
+
+func (e *BatchWriteError) Error() string {
+	if e == nil || e.Err == nil { return "SQLite 批量写入失败" }
+	return fmt.Sprintf("SQLite 批量写入阶段 %s 失败：%v", e.Stage, e.Err)
+}
+
+func (e *BatchWriteError) Unwrap() error {
+	if e == nil { return nil }
+	return e.Err
+}
+
 func ensureUnifiedSchema(ctx context.Context, db *sql.DB) error {
 	return recorder.Migrate(ctx, db)
 }
