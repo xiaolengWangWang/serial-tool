@@ -223,3 +223,32 @@ func TestMigrateLegacyVolumeRejectsChangedSourceAfterImport(t *testing.T) {
 		t.Fatal("changed legacy source was silently imported twice")
 	}
 }
+
+func TestUnifiedSessionLifecycleAndRecentProfiles(t *testing.T) {
+	db := openTestUnifiedDB(t, filepath.Join(t.TempDir(), "session-lifecycle.sqlite3"))
+	session := UnifiedSession{
+		UID: "stable-session-uid", Protocol: "serial", Target: "COM7",
+		ConfigJSON: `{"mode":"串口","parameters":"baud=115200"}`,
+		StartedAt: 1796464800000,
+	}
+	if err := db.EnsureSession(context.Background(), session); err != nil { t.Fatal(err) }
+	if err := db.EnsureSession(context.Background(), session); err != nil { t.Fatalf("idempotent EnsureSession: %v", err) }
+	conflict := session
+	conflict.Target = "COM8"
+	if err := db.EnsureSession(context.Background(), conflict); err == nil { t.Fatal("conflicting session UID metadata accepted") }
+	endedAt := int64(1796464860000)
+	if err := db.EndSession(context.Background(), session.UID, endedAt); err != nil { t.Fatal(err) }
+	if err := db.EndSession(context.Background(), session.UID, endedAt-1000); err != nil { t.Fatal(err) }
+	if err := db.WithRead(context.Background(), func(tx *sql.Tx) error {
+		var count int
+		var storedEnd int64
+		if err := tx.QueryRow("SELECT COUNT(*), MAX(ended_at) FROM sessions WHERE session_uid=?", session.UID).Scan(&count, &storedEnd); err != nil { return err }
+		if count != 1 || storedEnd != endedAt { t.Fatalf("session rows=%d ended_at=%d", count, storedEnd) }
+		return nil
+	}); err != nil { t.Fatal(err) }
+	recent, err := db.RecentSessions(context.Background(), 10)
+	if err != nil { t.Fatal(err) }
+	if len(recent) != 1 || recent[0].Mode != "串口" || recent[0].Endpoint != "COM7" || recent[0].Parameters != "baud=115200" {
+		t.Fatalf("recent session profile = %+v", recent)
+	}
+}
