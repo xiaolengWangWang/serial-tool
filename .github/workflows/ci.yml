@@ -53,6 +53,16 @@ jobs:
           compression-level: 0
           path: build/release/CommBox-*-Windows-x64.zip
           if-no-files-found: error
+      - name: Ensure native 7-Zip is installed
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        run: |
+          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
+            choco install 7zip --no-progress --yes
+          }
+          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+            throw '7-Zip CLI installation failed'
+          }
       - name: Build and verify remaining Windows preview packages
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         shell: pwsh

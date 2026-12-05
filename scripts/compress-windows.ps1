@@ -1,11 +1,12 @@
-﻿# 从已校验的 Windows ZIP 生成完整 7z 包，以及只含主程序的 ZIP / 7z 包。
-# EXE 内容保持不变；需要 Windows 自带的 bsdtar（支持 7zip / LZMA2）。
+# 从已校验的 Windows ZIP 生成完整 7z 包，以及只含主程序的 ZIP / 7z 包。
+# EXE 内容保持不变；使用原生 7-Zip CLI，避免 Windows bsdtar/libarchive 崩溃。
 # 示例：powershell -File scripts/compress-windows.ps1 -SourceArchive build/CommBox-<版本>-Windows-x64.zip
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$SourceArchive,
     [string]$OutputDirectory,
-    [ValidateRange(0,9)][int]$CompressionLevel = 9
+    [ValidateRange(0,9)][int]$CompressionLevel = 9,
+    [string]$SevenZipPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,7 +16,18 @@ if ([IO.Path]::GetExtension($source) -ne '.zip') { throw 'SourceArchive must be 
 if (!$OutputDirectory) { $OutputDirectory = Split-Path -Parent $source }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-$tar = (Get-Command tar.exe -ErrorAction Stop).Source
+if (-not $SevenZipPath) {
+    $sevenZipCommand = Get-Command 7z.exe -ErrorAction SilentlyContinue
+    if ($sevenZipCommand) { $SevenZipPath = $sevenZipCommand.Source }
+}
+if (-not $SevenZipPath) {
+    foreach ($candidate in @('C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe')) {
+        if (Test-Path -LiteralPath $candidate) { $SevenZipPath = $candidate; break }
+    }
+}
+if (-not $SevenZipPath -or -not (Test-Path -LiteralPath $SevenZipPath)) {
+    throw '7-Zip CLI was not found. Install 7-Zip and ensure 7z.exe is available.'
+}
 $baseName = [IO.Path]::GetFileNameWithoutExtension($source)
 $full7z = Join-Path $output ($baseName + '.7z')
 $guiZip = Join-Path $output ($baseName + '-GUI.zip')
@@ -30,48 +42,106 @@ function Get-StreamHash {
     finally { $sha.Dispose() }
 }
 
+function New-SevenZipProcess {
+    param([string[]]$Arguments, [bool]$RedirectInput = $false, [bool]$RedirectOutput = $true)
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $SevenZipPath
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $RedirectInput
+    $psi.RedirectStandardOutput = $RedirectOutput
+    $psi.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { [void]$psi.ArgumentList.Add($argument) }
+    $process = New-Object Diagnostics.Process
+    $process.StartInfo = $psi
+    if (-not $process.Start()) { throw ('Cannot start 7-Zip: ' + $SevenZipPath) }
+    return $process
+}
+
+function Add-SevenZipEntryFromZip {
+    param([string]$ArchivePath, [IO.Compression.ZipArchiveEntry]$Entry)
+    # Feed each original ZIP entry directly to 7-Zip stdin. This keeps documentation
+    # plaintext out of the working directory (some local DLP agents rewrite .md/.txt).
+    $arguments = @('a', '-t7z', ('-mx=' + $CompressionLevel), '-mmt=on', '-y', $ArchivePath, ('-si' + $Entry.FullName))
+    $process = New-SevenZipProcess -Arguments $arguments -RedirectInput $true -RedirectOutput $true
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $inputStream = $Entry.Open()
+    try {
+        $inputStream.CopyTo($process.StandardInput.BaseStream)
+    } finally {
+        $inputStream.Dispose()
+        $process.StandardInput.Close()
+    }
+    $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = $process.ExitCode
+    $process.Dispose()
+    if ($exitCode -ne 0) {
+        throw ("7-Zip add failed for {0} (exit {1}): {2}" -f $Entry.FullName, $exitCode, $stderr.Trim())
+    }
+}
+
+function Get-SevenZipEntryNames {
+    param([string]$Path)
+    $process = New-SevenZipProcess -Arguments @('l', '-slt', '-ba', $Path) -RedirectOutput $true
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $exitCode = $process.ExitCode
+    $process.Dispose()
+    if ($exitCode -ne 0) { throw ("Cannot list 7z archive {0}: {1}" -f $Path, $stderr.Trim()) }
+    $archiveFullPath = [IO.Path]::GetFullPath($Path)
+    return @($stdout -split '\r?\n' | Where-Object { $_ -match '^Path = ' } | ForEach-Object { $_.Substring(7) } | Where-Object {
+        $_ -ne $archiveFullPath -and $_ -ne [IO.Path]::GetFileName($archiveFullPath)
+    })
+}
+
+function Get-SevenZipEntryHash {
+    param([string]$Path, [string]$Name)
+    $process = New-SevenZipProcess -Arguments @('x', '-so', '-y', $Path, $Name) -RedirectOutput $true
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    try {
+        $hash = Get-StreamHash $process.StandardOutput.BaseStream
+        $process.WaitForExit()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw ("7-Zip extraction failed for {0}: {1}" -f $Name, $stderr.Trim()) }
+        return $hash
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Test-SevenZip {
     param([string]$Path, [hashtable]$ExpectedHashes)
-    $listing = New-Object Diagnostics.ProcessStartInfo
-    $listing.FileName = $tar
-    $listing.Arguments = '-tf "' + $Path + '"'
-    $listing.UseShellExecute = $false
-    $listing.CreateNoWindow = $true
-    $listing.RedirectStandardOutput = $true
-    # Windows bsdtar 的重定向列表使用系统 ANSI 编码，与控制台编码无关。
-    $ansi = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
-    $listing.StandardOutputEncoding = $ansi
-    $process = [Diagnostics.Process]::Start($listing)
-    try {
-        $names = @($process.StandardOutput.ReadToEnd() -split '\r?\n' | Where-Object { $_ })
-        $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { throw ('Cannot list archive: ' + $Path) }
-    } finally { $process.Dispose() }
-    if ($names.Count -ne $ExpectedHashes.Count) { throw ('Archive entry count mismatch: ' + $Path) }
-    # 英文系统（如 CI）的 ANSI 代码页没有中文，bsdtar 列出的中文字符变成 ?。预期文件名做同样的转换再对照，
-    # 解压时 ? 作为通配符仍匹配原文件。中文系统上转换前后不变。
-    $byListed = @{}
-    foreach ($expectedName in $ExpectedHashes.Keys) { $byListed[$ansi.GetString($ansi.GetBytes($expectedName))] = $expectedName }
-    if ($byListed.Count -ne $ExpectedHashes.Count) { throw ('Archive entry names collide in the ANSI code page: ' + $Path) }
-    foreach ($name in $names) {
-        if (!$byListed.ContainsKey($name)) { throw ('Unexpected archive entry: ' + $name) }
-        $expectedHash = $ExpectedHashes[$byListed[$name]]
-        # 二进制 stdout 直接进入 SHA256，不经过 PowerShell 文本管道或落盘解压。
-        $psi = New-Object Diagnostics.ProcessStartInfo
-        $psi.FileName = $tar
-        $psi.Arguments = '-xOf "' + $Path + '" "' + $name + '"'
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $process = [Diagnostics.Process]::Start($psi)
-        try {
-            $hash = Get-StreamHash $process.StandardOutput.BaseStream
-            $process.WaitForExit()
-            if ($process.ExitCode -ne 0 -or $hash -ne $expectedHash) {
-                throw ('Extracted SHA256 mismatch: ' + $name)
-            }
-        } finally { $process.Dispose() }
+    $names = @(Get-SevenZipEntryNames -Path $Path)
+    if ($names.Count -ne $ExpectedHashes.Count) {
+        throw ("Archive entry count mismatch: {0}; expected {1}, actual {2}" -f $Path, $ExpectedHashes.Count, $names.Count)
     }
+    foreach ($name in $names) {
+        if (-not $ExpectedHashes.ContainsKey($name)) { throw ('Unexpected archive entry: ' + $name) }
+    }
+    foreach ($name in $ExpectedHashes.Keys) {
+        $hash = Get-SevenZipEntryHash -Path $Path -Name $name
+        if ($hash -ne $ExpectedHashes[$name]) { throw ('Extracted SHA256 mismatch: ' + $name) }
+    }
+}
+
+function New-VerifiedSevenZip {
+    param([string]$InputZip, [string]$Destination, [hashtable]$ExpectedHashes)
+    if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Force }
+    $archive = [IO.Compression.ZipFile]::OpenRead($InputZip)
+    try {
+        foreach ($name in ($ExpectedHashes.Keys | Sort-Object)) {
+            $entry = $archive.GetEntry($name)
+            if (-not $entry) { throw ('Source ZIP entry missing: ' + $name) }
+            Add-SevenZipEntryFromZip -ArchivePath $Destination -Entry $entry
+        }
+    } finally { $archive.Dispose() }
+    Test-SevenZip -Path $Destination -ExpectedHashes $ExpectedHashes
 }
 
 $archive = [IO.Compression.ZipFile]::OpenRead($source)
@@ -146,39 +216,8 @@ try {
     }
 } finally { $packedGui.Dispose() }
 
-# @archive 直接从 ZIP 转封装，不把文档解压到本地磁盘。
-# 默认使用历史发版已成功的等级 9；可选快速等级失败时回退。
-function New-VerifiedSevenZip {
-    param([string]$InputZip, [string]$Destination, [hashtable]$ExpectedHashes)
-    # PowerShell 7: explicitly handle native exit codes so fallback is not bypassed.
-    $PSNativeCommandUseErrorActionPreference = $false
-    $levels = @($CompressionLevel)
-    if ($CompressionLevel -ne 9) { $levels += 9 }
-    foreach ($level in $levels) {
-        if (Test-Path -LiteralPath $Destination) {
-            Remove-Item -LiteralPath $Destination -Force
-        }
-        $options = '7zip:compression=lzma2,7zip:compression-level=' + $level
-        Write-Host ("7z: {0}; compression level {1}; tool {2}" -f $Destination, $level, $tar)
-        & $tar -c --format 7zip --options $options -f $Destination ('@' + $InputZip)
-        $exitCode = $LASTEXITCODE
-        if ($exitCode -ne 0) {
-            Write-Warning ("7z compression failed (level {0}, exit code {1}): {2}" -f $level, $exitCode, $Destination)
-            continue
-        }
-        try {
-            Test-SevenZip -Path $Destination -ExpectedHashes $ExpectedHashes
-            return
-        } catch {
-            Write-Warning ("7z verification failed (level {0}): {1}" -f $level, $_.Exception.Message)
-        }
-    }
-    if (Test-Path -LiteralPath $Destination) {
-        Remove-Item -LiteralPath $Destination -Force
-    }
-    throw ("7z compression or integrity verification failed: " + $Destination)
-}
-
+# Native 7-Zip writes entries from memory streams; bsdtar on the hosted Windows
+# runner crashes with STATUS_ACCESS_VIOLATION (0xC0000005) on ZIP -> 7z conversion.
 New-VerifiedSevenZip -InputZip $source -Destination $full7z -ExpectedHashes $fullHashes
 New-VerifiedSevenZip -InputZip $guiZip -Destination $gui7z -ExpectedHashes $guiHashes
 
