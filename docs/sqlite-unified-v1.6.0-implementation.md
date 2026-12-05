@@ -1,86 +1,112 @@
 # CommBox / VirtualCOM — SQLite 统一数据库 v1.6.0 实施记录
 
-> 本文只记录 `xiaolengWangWang/serial-tool` 的实际代码状态。设计依据为《工业调试工具系列 SQLite 统一数据库设计报告 v1.6》。计划、代码已提交、CI 通过和生产路径已接入是不同状态，不混写。
+> 本文区分底层代码、自动化测试、生产路径接入和正式发布状态。当前分支已通过本轮 Linux Race 与 Windows CI，但尚未完成生产收发路径切换，不代表 v1.6.0 已端到端完成。
 
-## 范围与发布约束
+## 范围与约束
 
 - 仅修改 `xiaolengWangWang/serial-tool`，不修改 Modbus、S7 或 OPC UA 项目。
 - 适用 CommBox 与 VirtualCOM。
 - 数据库规范版本：v1.6.0；产品版本另行按 SemVer 管理。
-- 只在独立开发分支实施；代码、测试和安装包验收完成前，不合并 `main`、不创建正式 tag。
-- **不兼容之前的 SQLite 数据库**：不读取旧版 Schema、不提供旧库迁移、不在旧库上自动升级。
-- 旧数据库文件保留在原位置，不自动删除、不覆盖；新版本必须使用独立的新数据库文件名。
+- 不提前创建正式 tag 或发布安装包。
+- 保留历史数据库读取与迁移能力：旧库只读查看；迁移必须复制到新库，校验完成前不修改或删除源库。
+- 新库拒绝把未版本化的旧库当作 v1.6 库直接打开；需要通过显式迁移入口导入，不做原位破坏性升级。
 
 ## v1.6.0 目标
 
-1. `modernc.org/sqlite v1.60.1`，驱动名 `sqlite`。
-2. 单写连接池、有界只读连接池；WAL、foreign_keys、busy_timeout、query_only、StrictPragmas。
-3. 4096 条有界写队列；100 条或 150ms 批量提交；队满拒收必须可观测。
-4. `schema_migrations`、`sessions`、`events`、`event_payloads`；跨卷会话用 `session_uid` 关联。
-5. 热表不存原始 BLOB；原始字节按需从 `event_payloads` 读取。
-6. 50,000,000 字节逻辑阈值切卷；先准备和验证新卷，再切换。
-7. 异步归档、gzip、SHA-256 校验；默认保留 10 份归档、3 份解压缓存。
-8. 关闭时停止接收、排空队列、提交末批并返回未提交错误。
-9. 本地 `.ai.json`，默认 100,000 字节上限和敏感字段脱敏。
-10. AI 只使用受限只读查询，不允许任意 SQL 写操作。
-
-## 不兼容策略
-
-- 新版本只接受空 SQLite 文件或具有受支持 `schema_migrations` 版本的 v1.6 数据库。
-- 旧版 `sessions` / `received_data` 等无版本结构一律拒绝打开。
-- 未知 Schema、损坏文件、不完整版本表和未来版本均明确报错，不尝试修复、转换或覆盖。
-- 不提供自动迁移、导入旧库、兼容视图或双 Schema 查询。
-- 历史数据如需保留，由用户自行备份旧文件；新版本不负责读取旧文件。
+1. `modernc.org/sqlite v1.60.1`。
+2. 单写连接池、有界只读连接池；RWMutex、WAL、foreign_keys、busy_timeout、query_only、StrictPragmas。
+3. 4096 条有界写队列；100 条或 150ms 批量提交；队满拒收可观测。
+4. `sessions`、`events`、`event_payloads`；跨卷会话使用稳定 `session_uid`。
+5. 热数据与原始报文 BLOB 分离。
+6. 50,000,000 字节自动切卷，先准备、验证新卷再切换。
+7. 异步 gzip 归档、完整性检查、SHA-256 校验及恢复。
+8. 关闭时停止接收、排空队列、提交末批；失败批次必须可恢复。
+9. 本地 `.ai.json` 诊断包，默认 100,000 字节上限和敏感字段脱敏。
+10. AI 查询只开放受限只读 SQL，不允许写入、DDL、多语句和任意文件访问。
+11. 历史数据库只读读取与显式迁移；源库不原位修改。
 
 ## 当前代码基线
 
 - 驱动已升级为 `modernc.org/sqlite v1.60.1`。
-- Go 模块依赖已按 `go mod tidy` 结果同步；Windows/Linux 的换行规范已固定。
-- 新 Schema、异步 Recorder、连接池和查询能力已建立独立实现。
-- 原生产存储仍位于 `core/storage.go`：当前 Engine 尚未全部切换到 v1.6 Recorder；生产路径接入未完成。
-- `core/database_analysis.go` 仍使用旧版 `received_data` 查询；需要在生产路径切换阶段改为 v1.6 查询。
-- 因此当前不能宣称 v1.6.0 已端到端完成，也不能提前发布正式版本。
+- Go 模块依赖已按 `go mod tidy` 结果同步。
+- 新 Schema、单写/只读连接池、批量 Recorder、事件查询、FTS5、归档/恢复和旧库迁移底层能力已提交。
+- 历史分析仍保留旧版 `received_data` 读取路径；尚未完成与 v1.6 新卷的统一历史查询。
+- `core/engine.go` 仍通过旧 `Store` 同步写入；v1.6 Recorder 尚未接入串口、TCP/UDP、HTTP 和 VirtualCOM 的生产收发路径。
+- 当前自动归档函数可执行 gzip 与哈希验证，但尚未接入后台异步归档调度、保留策略和自动恢复流程。
+- 尚未实现 50 MB 自动切卷、`.ai.json` 诊断包与受限 AI SQL 执行层。
+- 因此本分支当前是 v1.6 底层基础实现，不得标记为完整生产实现。
 
-## 分阶段实施与真实状态
+## 阶段状态
 
-| 阶段 | 目标 | 当前状态 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| 1 | 驱动升级、模块一致性、Linux Race / Windows CI | **已通过**：Run 47518393367 |
-| 2A | 新库 Schema、版本检查、索引、FTS5、触发器和视图 | 代码已提交；本轮 CI 通过 |
-| 2B | 移除旧库迁移和兼容路径 | 本次按新要求调整，等待 CI |
-| 2C | 单写池、有界只读池、StrictPragmas、读写回调 | 代码已提交；本轮 CI 通过 |
-| 2D | 新 Store 接入生产收发与 v1.6 历史分析 | **未完成** |
-| 3 | 4096 队列、100 条批次、150ms flush、关闭排空和失败批次恢复 | 部分底层代码已提交；仍需可靠性完善 |
-| 4 | 热冷数据生产写入、跨卷 UID、游标、FTS 查询接入 | 未完成 |
-| 5 | 50 MB 预建切卷、WAL checkpoint、异步归档和恢复 | 未完成 |
-| 6 | `.ai.json`、脱敏和受限 AI 查询 | 未完成 |
-| 7 | 10,000 条/秒压测、Windows GUI、真实串口验收和正式发版 | 未完成 |
+| 1 | 驱动升级、模块一致性、Linux Race / Windows CI | **已通过** |
+| 2A | Schema、索引、FTS5、触发器、视图、版本保护 | **已通过本轮 CI** |
+| 2B | 旧库只读识别、复制迁移、SHA-256 与完整性校验 | **代码已提交，已纳入本轮 CI** |
+| 2C | 单写连接、有界只读连接、StrictPragmas、事务保护 | **已通过本轮 CI** |
+| 2D | v1.6 Store 接入 Engine 和所有生产收发路径 | 未完成 |
+| 3 | 队列失败批次持久化恢复、关闭排空和异常恢复验收 | 部分完成；失败批次当前保存在内存，尚未落地恢复 sidecar |
+| 4 | 50 MB 自动切卷、跨卷会话和历史统一查询 | 未完成 |
+| 5 | 异步归档调度、保留策略、恢复演练 | 部分完成 |
+| 6 | `.ai.json` 诊断包、脱敏、只读 SQL 安全执行 | 未完成 |
+| 7 | 10,000 条/秒压测、Windows GUI、真实串口验收 | 未完成 |
+
+## 已实现底层能力
 
 ### Schema 与连接池
 
 代码：`core/recorder/schema.go`、`core/storage_v16.go`
 
-- `CurrentSchemaVersion = 1`，建立 `schema_migrations`。
-- 建立 STRICT `sessions`、`events`、`event_payloads`。
-- 建立会话、事件索引，FTS5 外部内容索引、维护触发器和管理视图。
-- 空库初始化；已知 v1.6 Schema 只验证，不执行旧版本迁移。
-- 未版本化且已有业务表的 SQLite 文件明确拒绝，拒绝前以只读方式检查，不修改旧文件。
-- 单写连接池最大连接数 1；桌面读池最大连接数不超过 4，空闲连接不超过 2。
-- 写池启用 WAL、foreign_keys、busy_timeout、synchronous=NORMAL；读池使用只读 URI 与 query_only。
-- 使用 `sqlite.StrictPragmas(true)`；读写操作通过受控回调访问。
+- 建立版本表、STRICT `sessions` / `events` / `event_payloads`、索引、FTS5、触发器和管理视图。
+- 单写连接最大 1；桌面只读连接池最大不超过 4。
+- 写连接启用 WAL、foreign_keys、busy_timeout、synchronous=NORMAL；读连接使用只读 URI 与 query_only。
+- `OpenUnifiedDB` 拒绝将旧版未版本化数据库当作新库打开，不修改旧文件。
 
-## 本轮验收门槛
+### 异步 Recorder
 
-- Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...`。
-- Windows：`go test -count=1 -timeout=10m ./...`。
-- Schema 测试：空库初始化、重复打开、外键、FTS、计数器、视图、旧版无版本 Schema 拒绝且不修改、未来版本保护。
-- 不再存在旧库迁移测试、旧库导入记录表或双 Schema 兼容查询。
-- 任何一项失败都先修复再复验；CI 全绿也只代表已提交代码通过自动化测试，不代表生产收发路径已经切换。
+代码：`core/recorder_v16.go`
 
-## 下一步
+- 4096 条有界队列；最多 100 条一批；150ms 定时刷新。
+- 入队复制 payload，避免调用方复用接收缓冲区导致报文变化。
+- 批量事务写热表与 BLOB 冷表。
+- SQLite busy/locked 有界重试；提交结果不确定时不盲目重放。
+- 失败批次保留在内存并可通过 `FailedEvents()` 读取；进程崩溃后的 sidecar 持久化恢复尚未完成。
 
-1. 完成并复验本次“不兼容旧 SQLite”改动。
-2. 将 `core/storage.go` 替换为 v1.6 Store；Engine、串口、TCP/UDP、HTTP 和 VirtualCOM 的收发事件全部进入有界异步队列。
-3. 新数据库采用独立文件名，确保不会误打开或覆盖旧版 `serial-data-*.sqlite3`。
-4. 将历史分析、会话列表和报文查看全部切换到 v1.6 Schema；不再读取旧表。
-5. 完成压力测试、异常退出恢复、Windows GUI 与真实串口验收后，再准备正式发版。
+### 历史数据库迁移
+
+代码：`core/legacy_migrate_v16.go`
+
+- 旧库通过只读连接打开；仅迁移已关闭且 WAL 已稳定的旧库。
+- 迁移复制到 v1.6 数据库，源库不修改、不删除。
+- 以源文件指纹登记迁移记录；相同源重复导入幂等，源文件内容变化则拒绝覆盖式重复导入。
+- 迁移核对会话、事件、载荷数量、BLOB 字节数、SHA-256 和数据库完整性。
+- 旧库只读查看路径仍由现有历史分析模块承担；v1.6 与旧库统一查询尚未完成。
+
+### 事件查询与归档
+
+代码：`core/query_v16.go`、`core/archive_v16.go`
+
+- 事件列表只读热数据；原始 BLOB 通过分卷标识和事件 ID 单独读取。
+- 游标绑定分卷 ID；FTS 查询参数化并限制结果数。
+- gzip 归档带源文件与压缩文件 SHA-256 清单；恢复时检查大小、哈希、Schema 和 SQLite integrity_check。
+- 当前为可调用的归档/恢复基础函数，不是自动异步归档服务。
+
+## 本轮 CI
+
+- Windows：`go mod tidy -diff`、`go test` 通过。
+- Linux：`go mod tidy -diff`、`go test -race`、`go vet` 通过。
+- Run：`47520770716`
+- CI 只证明当前提交的自动化测试通过，不替代生产路径、压力测试、GUI 和真实串口验收。
+
+## 合并 main 的准入门槛
+
+1. 先完成 v1.6 Store 对 Engine 的生产接入；所有收发路径只做有界入队，不执行 SQLite 同步写。
+2. 确保 `recordEvent`、TX/RX、HTTP 请求/响应、TCP 多连接、UDP、VirtualCOM 后台会话均有稳定会话 UID 和正确事件方向。
+3. 实现 50 MB 预建切卷；切卷期间旧卷排空、WAL checkpoint 完成后再切换，不能丢事件。
+4. 旧库历史查看、显式迁移、重复导入、损坏源和中断恢复均有自动化测试。
+5. 失败批次必须有崩溃后可恢复的持久化 sidecar，不能只留在内存。
+6. 自动异步归档、保留策略、SHA-256 校验和恢复流程通过故障注入测试。
+7. `.ai.json` 脱敏与只读 SQL 安全边界通过测试。
+8. Linux Race、Windows CI、压力测试、Windows GUI 和真实串口验收全部通过。
+
+满足以上门槛后再创建 PR 合并 `main`；合并不等同于正式发布，产品 tag 和安装包另行验收。
