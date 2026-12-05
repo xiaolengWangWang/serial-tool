@@ -27,7 +27,7 @@ func (a *application) createWindow() error {
 	if err := (MainWindow{
 		AssignTo: &a.mw,
 		Title:    "CommBox v" + core.Version + " · Windows",
-		Size:     Size{Width: 1280, Height: 820},
+		Size:     Size{Width: 1440, Height: 900},
 		// 最小尺寸由内容决定（数据表至少 3 行、发送框至少 3 行），这里只兜底，
 		// 要低于窄屏单栏时的内容下限：800x600 屏幕的工作区只有 800x552。
 		MinSize:    Size{Width: 640, Height: 400},
@@ -37,10 +37,10 @@ func (a *application) createWindow() error {
 		MenuItems:  a.menus(),
 		Children: []Widget{
 			Composite{AssignTo: &a.appHeader, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
-				Label{Text: "CommBox", Font: fontSection, TextColor: colorBlue}, HSpacer{},
+				Label{Text: "通信调试", Font: fontSection, TextColor: colorBlue}, HSpacer{},
 				PushButton{Text: "AI 助手", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.toggleAssistant},
 				PushButton{Text: "视图设置", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.showViewSettings},
-				PushButton{Text: "使用手册", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.showHelp},
+				PushButton{Text: "HTTP 调试", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.openHTTPWorkspace},
 			}},
 			Composite{Layout: HBox{Alignment: AlignHNearVCenter, MarginsZero: true, Spacing: 10}, StretchFactor: 1, Children: []Widget{
 				a.connectionPanel(),

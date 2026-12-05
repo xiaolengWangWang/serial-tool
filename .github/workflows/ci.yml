@@ -1,0 +1,38 @@
+name: CommBox CI
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: commbox-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Go tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Static checks
+        run: go vet ./...
+      - name: Linux race tests
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 -timeout=8m ./...
+      - name: Windows tests including native GUI layout
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout=5m ./...
