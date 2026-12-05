@@ -110,9 +110,23 @@ func TestOpenUnifiedDBSchemaAndReadOnlyPool(t *testing.T) {
 
 func TestOpenUnifiedDBRejectsPreviousSQLiteWithoutModifyingIt(t *testing.T) {
 	legacy := createLegacyV16TestDB(t, true)
-	_, err := OpenUnifiedDB(context.Background(), legacy)
+	before, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = OpenUnifiedDB(context.Background(), legacy)
 	if !errors.Is(err, ErrUnsupportedDatabaseSchema) {
-		t.Fatalf("OpenUnifiedDB error = %v, want ErrLegacyDatabase", err)
+		t.Fatalf("OpenUnifiedDB error = %v, want ErrUnsupportedDatabaseSchema", err)
+	}
+	after, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("rejected previous SQLite database was modified")
+	}
+	if _, err := os.Stat(legacy + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("rejection unexpectedly created WAL file: %v", err)
 	}
 }
 
