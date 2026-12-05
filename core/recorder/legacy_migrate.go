@@ -120,20 +120,22 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		return report, err
 	}
 	targetDB.SetMaxOpenConns(1)
+	targetDBOpen := true
+	defer func() {
+		if targetDBOpen {
+		}
+	}()
 	if err := Migrate(ctx, targetDB); err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("initialize target volume: %w", err)
 	}
 
 	sourceTx, err := sourceDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	defer sourceTx.Rollback()
 	targetTx, err := targetDB.BeginTx(ctx, nil)
 	if err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	committed := false
@@ -147,13 +149,11 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 	sessionMap := make(map[int64]int64)
 	sessionRows, err := sourceTx.QueryContext(ctx, `SELECT id, started_at, ended_at, mode, endpoint, parameters FROM sessions ORDER BY id`)
 	if err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("read legacy sessions: %w", err)
 	}
 	sessionStmt, err := targetTx.PrepareContext(ctx, `INSERT INTO sessions(session_uid, protocol, target, config_json, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		sessionRows.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	for sessionRows.Next() {
@@ -161,14 +161,12 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		if err := sessionRows.Scan(&old.id, &old.startedAt, &old.endedAt, &old.mode, &old.endpoint, &old.parameters); err != nil {
 			sessionRows.Close()
 			sessionStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		startedAt, err := parseLegacyTimestamp(old.startedAt)
 		if err != nil {
 			sessionRows.Close()
 			sessionStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("legacy session %d started_at: %w", old.id, err)
 		}
 		var endedAt any
@@ -177,7 +175,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			if parseErr != nil {
 				sessionRows.Close()
 				sessionStmt.Close()
-				_ = targetDB.Close()
 				return report, fmt.Errorf("legacy session %d ended_at: %w", old.id, parseErr)
 			}
 			endedAt = parsed
@@ -189,7 +186,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		if err != nil {
 			sessionRows.Close()
 			sessionStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		result, err := sessionStmt.ExecContext(ctx,
@@ -203,14 +199,12 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		if err != nil {
 			sessionRows.Close()
 			sessionStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("copy legacy session %d: %w", old.id, err)
 		}
 		newID, err := result.LastInsertId()
 		if err != nil {
 			sessionRows.Close()
 			sessionStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		sessionMap[old.id] = newID
@@ -219,27 +213,22 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 	if err := sessionRows.Err(); err != nil {
 		sessionRows.Close()
 		sessionStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := sessionRows.Close(); err != nil {
 		sessionStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := sessionStmt.Close(); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 
 	columns, err := legacyReceivedColumns(ctx, sourceTx)
 	if err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	for _, required := range []string{"id", "session_id", "received_at", "source", "size_bytes", "raw_data"} {
 		if !columns[required] {
-			_ = targetDB.Close()
 			return report, fmt.Errorf("legacy received_data is missing required column %q", required)
 		}
 	}
@@ -250,7 +239,7 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		return fallback
 	}
 	query := fmt.Sprintf(`SELECT id, session_id, received_at, source, size_bytes, raw_data,
-		%s, %s, %s, %s, %s, %s, %s, %s
+		%s, %s, %s, %s, %s, %s, %s, %s, %s
 		FROM received_data ORDER BY id`,
 		optional("text_data", "''"),
 		optional("is_utf8", "1"),
@@ -260,25 +249,21 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		optional("connection_id", "''"),
 		optional("endpoint", "''"),
 		optional("leg", "''"),
+		optional("session_key", "''"),
 	)
-	// session_key is stored separately because it identifies the old in-memory capture epoch.
-	query = strings.Replace(query, "FROM received_data ORDER BY id", ", "+optional("session_key", "''")+" FROM received_data ORDER BY id", 1)
 	eventRows, err := sourceTx.QueryContext(ctx, query)
 	if err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("read legacy events: %w", err)
 	}
 	eventStmt, err := targetTx.PrepareContext(ctx, `INSERT INTO events(session_id, request_id, direction, status, created_at, rtt_us, payload_len, summary, meta_json) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
 	if err != nil {
 		eventRows.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	payloadStmt, err := targetTx.PrepareContext(ctx, `INSERT INTO event_payloads(event_id, raw_bytes) VALUES (?, ?)`)
 	if err != nil {
 		eventRows.Close()
 		eventStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	sourceHash := sha256.New()
@@ -292,7 +277,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		sessionID, ok := sessionMap[oldSessionID]
@@ -300,7 +284,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("legacy event %d references missing session %d", oldID, oldSessionID)
 		}
 		createdAt, err := parseLegacyTimestamp(receivedAt)
@@ -308,14 +291,12 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("legacy event %d timestamp: %w", oldID, err)
 		}
 		if sizeBytes != int64(len(raw)) {
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("legacy event %d size_bytes=%d but raw_data has %d bytes", oldID, sizeBytes, len(raw))
 		}
 		eventDirection := legacyDirection(direction, source)
@@ -336,7 +317,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		if textData == "" && isUTF8 == 1 {
@@ -347,7 +327,6 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("copy legacy event %d: %w", oldID, err)
 		}
 		newEventID, err := result.LastInsertId()
@@ -355,14 +334,12 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		if _, err := payloadStmt.ExecContext(ctx, newEventID, raw); err != nil {
 			eventRows.Close()
 			eventStmt.Close()
 			payloadStmt.Close()
-			_ = targetDB.Close()
 			return report, fmt.Errorf("copy legacy payload %d: %w", oldID, err)
 		}
 		writePayloadDigest(sourceHash, raw)
@@ -373,104 +350,87 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		eventRows.Close()
 		eventStmt.Close()
 		payloadStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := eventRows.Close(); err != nil {
 		eventStmt.Close()
 		payloadStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := eventStmt.Close(); err != nil {
 		payloadStmt.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := payloadStmt.Close(); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	if _, err := targetTx.ExecContext(ctx, `INSERT INTO events_fts(events_fts) VALUES ('rebuild')`); err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("rebuild FTS index: %w", err)
 	}
 	if err := targetTx.Commit(); err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("commit migrated volume: %w", err)
 	}
 	committed = true
 
 	var targetEvents, targetPayloads, targetPayloadBytes int64
 	if err := targetDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`).Scan(&targetEvents); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := targetDB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(length(raw_bytes)), 0) FROM event_payloads`).Scan(&targetPayloads, &targetPayloadBytes); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	if targetEvents != report.Events || targetPayloads != report.Events || targetPayloadBytes != report.PayloadBytes {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("migration count mismatch: events=%d/%d payloads=%d bytes=%d/%d",
 			targetEvents, report.Events, targetPayloads, targetPayloadBytes, report.PayloadBytes)
 	}
 	var targetHash hash.Hash = sha256.New()
 	payloadRows, err := targetDB.QueryContext(ctx, `SELECT raw_bytes FROM event_payloads ORDER BY event_id`)
 	if err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	for payloadRows.Next() {
 		var raw []byte
 		if err := payloadRows.Scan(&raw); err != nil {
 			payloadRows.Close()
-			_ = targetDB.Close()
 			return report, err
 		}
 		writePayloadDigest(targetHash, raw)
 	}
 	if err := payloadRows.Err(); err != nil {
 		payloadRows.Close()
-		_ = targetDB.Close()
 		return report, err
 	}
 	if err := payloadRows.Close(); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	sourceDigest := hex.EncodeToString(sourceHash.Sum(nil))
 	targetDigest := hex.EncodeToString(targetHash.Sum(nil))
 	if sourceDigest != targetDigest {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("payload SHA-256 mismatch: source=%s target=%s", sourceDigest, targetDigest)
 	}
 	report.PayloadSHA256 = sourceDigest
 
 	var integrity string
 	if err := targetDB.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	if !strings.EqualFold(integrity, "ok") {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("target integrity_check: %s", integrity)
 	}
 	if err := validateUnifiedSchema(ctx, targetDB); err != nil {
-		_ = targetDB.Close()
 		return report, err
 	}
 	var busy, logFrames, checkpointed int
 	if err := targetDB.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed); err != nil {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("checkpoint migrated volume: %w", err)
 	}
 	if busy != 0 {
-		_ = targetDB.Close()
 		return report, fmt.Errorf("checkpoint migrated volume is busy: busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
 	}
-	if err := targetDB.Close(); err != nil {
-		return report, fmt.Errorf("close migrated volume: %w", err)
+	closeErr := targetDB.Close()
+	targetDBOpen = false
+	if closeErr != nil {
+		return report, fmt.Errorf("close migrated volume: %w", closeErr)
 	}
 	if info, statErr := os.Stat(tempPath + "-wal"); statErr == nil && info.Size() > 0 {
 		return report, errors.New("target WAL is not empty after checkpoint")
