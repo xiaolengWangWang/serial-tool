@@ -51,6 +51,8 @@ function New-SevenZipProcess {
     $psi.RedirectStandardInput = $RedirectInput
     $psi.RedirectStandardOutput = $RedirectOutput
     $psi.RedirectStandardError = $true
+    # 7-Zip is explicitly asked for UTF-8 listing output below; decode it as UTF-8.
+    if ($RedirectOutput) { $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false) }
     foreach ($argument in $Arguments) { [void]$psi.ArgumentList.Add($argument) }
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $psi
@@ -85,7 +87,7 @@ function Add-SevenZipEntryFromZip {
 
 function Get-SevenZipEntryNames {
     param([string]$Path)
-    $process = New-SevenZipProcess -Arguments @('l', '-slt', '-ba', $Path) -RedirectOutput $true
+    $process = New-SevenZipProcess -Arguments @('l', '-slt', '-ba', '-sccUTF-8', $Path) -RedirectOutput $true
     $stdoutTask = $process.StandardOutput.ReadToEndAsync()
     $stderrTask = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
