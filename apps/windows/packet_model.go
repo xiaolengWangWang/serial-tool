@@ -68,7 +68,9 @@ func (m *packetTableModel) add(p Packet, kw, dir string) {
 	m.keyword, m.direction = kw, dir
 	m.all = append(m.all, p)
 	if m.paused {
-		if len(m.all) > 10000 {
+		// While paused, keep a strict 8,000-packet buffer; the UI is frozen and
+		// should resume from a predictable bounded snapshot.
+		if len(m.all) > 8000 {
 			evicted := len(m.all) - 8000
 			clear(m.all[:evicted])
 			m.all = m.all[evicted:]
