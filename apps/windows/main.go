@@ -68,6 +68,8 @@ type application struct {
 	monitorWindow                         *walk.MainWindow
 	monitorEdit                           *walk.TextEdit
 	monitorPaused                         bool
+	displayPaused                         bool
+	pauseDisplayButton                    *walk.PushButton
 	engine                                *core.Engine
 	connected                             bool
 	hexDisplay                            atomic.Bool
@@ -725,7 +727,7 @@ func (a *application) onPacket(raw core.Packet) {
 		if p.Direction == "RX" {
 			a.noteRX(p)
 		}
-		if a.packetTable != nil && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
+		if a.packetTable != nil && !a.displayPaused && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
 			a.packetTable.EnsureItemVisible(a.packetModel.RowCount() - 1)
 		}
 		// 统计文字由 statsLoop 每秒刷新，避免高速收发时持续重排而延迟按钮点击。
@@ -739,6 +741,48 @@ func (a *application) onPacket(raw core.Packet) {
 }
 
 // onClosed 在被动断开(远端关闭等)时把界面同步回未连接状态。
+func (a *application) toggleDisplayPause() {
+	if a.packetModel == nil {
+		return
+	}
+	a.displayPaused = !a.displayPaused
+	a.packetModel.setPaused(a.displayPaused)
+	if a.pauseDisplayButton != nil && !a.pauseDisplayButton.IsDisposed() {
+		if a.displayPaused {
+			a.pauseDisplayButton.SetText("恢复显示")
+		} else {
+			a.pauseDisplayButton.SetText("暂停显示")
+		}
+	}
+	if !a.displayPaused {
+		a.updatePacketStats()
+		a.updateSelectionLabel()
+		if a.packetTable != nil && a.autoScroll != nil && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
+			a.packetTable.EnsureItemVisible(a.packetModel.RowCount() - 1)
+		}
+	}
+}
+
+func (a *application) clearPackets() {
+	if a.packetModel != nil {
+		a.packetModel.clear()
+	}
+	a.updatePacketStats()
+	a.updateSelectionLabel()
+}
+
+func (a *application) focusPacketSearch() {
+	if a.searchEdit != nil && !a.searchEdit.IsDisposed() {
+		a.searchEdit.SetFocus()
+	}
+}
+
+func (a *application) savePacketData() {
+	if a.packetModel != nil {
+		a.exportText(a.packetModel.exportText(), "commbox", a.mw)
+	}
+}
+
 func (a *application) onClosed() {
 	if a.mw == nil || a.closed.Load() {
 		return
@@ -879,7 +923,7 @@ const (
 	fontMono  = "Consolas"
 	sizeBody  = 9
 	sizeTitle = 10
-	sizeMono  = 9
+	sizeMono  = 10
 	sizeData  = 10
 )
 
@@ -1183,12 +1227,18 @@ func (a *application) updatePacketStats() {
 		}
 	}
 	text := fmt.Sprintf("显示 %d / %d 条", a.packetModel.RowCount(), len(a.packetModel.all))
+	if a.displayPaused {
+		text = fmt.Sprintf("暂停显示 · 缓存 %d 条", len(a.packetModel.all))
+	}
 	detail := fmt.Sprintf("当前显示 %d 条，共 %d 条 · RX %d/%s · TX %d/%s · 事件 %d",
 		a.packetModel.RowCount(), len(a.packetModel.all),
 		rxCnt, core.FormatBytes(uint64(rxB)),
 		txCnt, core.FormatBytes(uint64(txB)), events)
 	if a.statsLabel.Text() != text {
 		_ = a.statsLabel.SetText(text)
+	}
+	if a.displayPaused {
+		detail = "数据显示已暂停；接收、发送和 SQLite 存储继续运行。按 F7 或点击“恢复显示”继续。"
 	}
 	if a.statsLabel.ToolTipText() != detail {
 		_ = a.statsLabel.SetToolTipText(detail)

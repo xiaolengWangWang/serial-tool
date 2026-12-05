@@ -29,6 +29,8 @@ type packetTableModel struct {
 	visible               []Packet
 	since                 time.Time
 	transport, connection string
+	keyword, direction    string
+	paused, pending       bool
 }
 
 func (m *packetTableModel) RowCount() int { return len(m.visible) }
@@ -63,7 +65,17 @@ func (m *packetTableModel) Value(row, col int) interface{} {
 }
 
 func (m *packetTableModel) add(p Packet, kw, dir string) {
+	m.keyword, m.direction = kw, dir
 	m.all = append(m.all, p)
+	if m.paused {
+		if len(m.all) > 10000 {
+			evicted := len(m.all) - 8000
+			clear(m.all[:evicted])
+			m.all = m.all[evicted:]
+		}
+		m.pending = true
+		return
+	}
 	if len(m.all) > 10000 {
 		// visible is an ordered subset of all. Count matching evicted rows,
 		// rather than evaluating filters for every retained packet again.
@@ -122,7 +134,12 @@ func (m *packetTableModel) matches(p Packet, kw, dir string, since time.Time) bo
 }
 
 func (m *packetTableModel) refilter(kw, dir string, since time.Time) {
-	m.since = since
+	m.keyword, m.direction, m.since = kw, dir, since
+	if m.paused {
+		m.pending = true
+		return
+	}
+	m.pending = false
 	m.visible = m.visible[:0]
 	for _, p := range m.all {
 		if m.matches(p, kw, dir, since) {
@@ -140,9 +157,20 @@ func (m *packetTableModel) exportText() string {
 	return b.String()
 }
 
+func (m *packetTableModel) setPaused(paused bool) {
+	if m.paused == paused {
+		return
+	}
+	m.paused = paused
+	if !paused && m.pending {
+		m.refilter(m.keyword, m.direction, m.since)
+	}
+}
+
 func (m *packetTableModel) clear() {
 	m.all = nil
 	m.visible = nil
+	m.pending = false
 	m.PublishRowsReset()
 }
 

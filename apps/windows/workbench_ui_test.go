@@ -151,6 +151,23 @@ func TestWorkbenchViewSwitchShowsOneView(t *testing.T) {
 	}
 }
 
+func TestWorkbenchPauseDisplayKeepsCaptureAndResumes(t *testing.T) {
+	a := newWorkbenchForTest(t)
+	a.packetModel.add(Packet{Direction: "RX", Hex: "01"}, "", dirAll)
+	a.toggleDisplayPause()
+	if !a.displayPaused || a.pauseDisplayButton.Text() != "恢复显示" {
+		t.Fatal("pause button did not enter paused state")
+	}
+	a.packetModel.add(Packet{Direction: "RX", Hex: "02"}, "", dirAll)
+	if len(a.packetModel.all) != 2 || a.packetModel.RowCount() != 1 {
+		t.Fatal("pause must not stop capture or update visible rows")
+	}
+	a.toggleDisplayPause()
+	if a.displayPaused || a.pauseDisplayButton.Text() != "暂停显示" || a.packetModel.RowCount() != 2 {
+		t.Fatal("resume did not render buffered packets")
+	}
+}
+
 func TestWorkbenchStatisticsDoNotDismissOpenFilter(t *testing.T) {
 	a := newWorkbenchForTest(t)
 	a.mw.Show()
