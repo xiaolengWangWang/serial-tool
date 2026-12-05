@@ -231,11 +231,14 @@ func TestDatabaseAnalysisFilesAndReadOnly(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "serial-data-missing.sqlite3")); !os.IsNotExist(err) {
 		t.Fatal("created missing database")
 	}
-	db, err := openAnalysisDatabase(dir, name)
+	db, release, err := openAnalysisDatabase(dir, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		_ = db.Close()
+		release()
+	}()
 	if _, err := db.Exec(`CREATE TABLE forbidden_write (id INTEGER)`); err == nil {
 		t.Fatal("read-only connection allowed write")
 	}
