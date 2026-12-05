@@ -276,7 +276,9 @@ func (u *UnifiedDB) WithRead(ctx context.Context, fn func(*sql.Tx) error) error 
 	if u.closed || u.readers == nil {
 		return errors.New("SQLite 数据库已关闭")
 	}
-	tx, err := u.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tx, err := u.readers.BeginTx(readCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
