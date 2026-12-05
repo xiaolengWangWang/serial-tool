@@ -148,6 +148,7 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 // queued in process memory, not durable; only committed metrics indicate durability.
 type UnifiedRecorder struct {
 	db *UnifiedDB
+	writeBatch func(context.Context, []UnifiedEvent) error
 	queue chan UnifiedEvent
 	batchSize int
 	flush time.Duration
@@ -236,7 +237,11 @@ func (r *UnifiedRecorder) run() {
 		outcomeUnknown := false
 		for attempt := 0; attempt < 3; attempt++ {
 			ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
-			err=r.db.InsertEventsBatch(ctx,batch)
+			if r.writeBatch != nil {
+				err = r.writeBatch(ctx, batch)
+			} else {
+				err = r.db.InsertEventsBatch(ctx, batch)
+			}
 			cancel()
 			if err==nil { break }
 			var batchErr *BatchWriteError
