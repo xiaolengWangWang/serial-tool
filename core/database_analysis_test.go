@@ -281,7 +281,7 @@ func TestDatabaseAnalysisSchemaAndCorruptionErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "missing raw_data":
-				if _, err := db.Exec(`ALTER TABLE received_data RENAME COLUMN raw_data TO missing`); err != nil {
+				if _, err := db.Exec(`DROP VIEW received_data; CREATE TABLE received_data(id INTEGER,session_id INTEGER,received_at TEXT,source TEXT,size_bytes INTEGER)`); err != nil {
 					t.Fatal(err)
 				}
 			case "corrupt":
@@ -290,7 +290,7 @@ func TestDatabaseAnalysisSchemaAndCorruptionErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "null raw_data":
-				if _, err := db.Exec(`DROP TABLE received_data; CREATE TABLE received_data (id INTEGER, session_id INTEGER, received_at TEXT, source TEXT, size_bytes INTEGER, raw_data BLOB); INSERT INTO received_data VALUES (1, 1, '2026-09-10T00:00:00Z', '发送', 0, NULL)`); err != nil {
+				if _, err := db.Exec(`DROP VIEW received_data; CREATE TABLE received_data (id INTEGER, session_id INTEGER, received_at TEXT, source TEXT, size_bytes INTEGER, raw_data BLOB); INSERT INTO received_data VALUES (1, 1, '2026-09-10T00:00:00Z', '发送', 0, NULL)`); err != nil {
 					t.Fatal(err)
 				}
 			}

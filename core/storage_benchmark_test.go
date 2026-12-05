@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -23,5 +24,11 @@ func BenchmarkStoreRecord(b *testing.B) {
 		if err := s.Record(p); err != nil {
 			b.Fatal(err)
 		}
+	}
+	b.StopTimer()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := s.Flush(ctx); err != nil {
+		b.Fatal(err)
 	}
 }

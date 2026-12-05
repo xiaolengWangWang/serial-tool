@@ -15,16 +15,22 @@ import (
 	"time"
 )
 
+type manifestPendingVolume struct {
+	Name    string `json:"name"`
+	CloseAt int64  `json:"close_at,omitempty"`
+}
+
 type volumeManifest struct {
-	Version   int      `json:"version"`
-	Active    string   `json:"active"`
-	Pending   []string `json:"pending,omitempty"`
-	UpdatedAt int64    `json:"updated_at"`
+	Version   int                     `json:"version"`
+	Active    string                  `json:"active"`
+	Pending   []manifestPendingVolume `json:"pending,omitempty"`
+	UpdatedAt int64                   `json:"updated_at"`
 }
 
 type pendingVolume struct {
-	path string
-	db   *sql.DB
+	path    string
+	db      *sql.DB
+	closeAt int64
 }
 
 func chooseActiveVolume(dir, manifestPath string) (string, volumeManifest, error) {
@@ -58,13 +64,14 @@ func chooseActiveVolume(dir, manifestPath string) (string, volumeManifest, error
 
 func manifestPendingVolumes(dir string, manifest volumeManifest) []pendingVolume {
 	out := make([]pendingVolume, 0, len(manifest.Pending))
-	for _, name := range manifest.Pending {
+	for _, item := range manifest.Pending {
+		name := item.Name
 		if filepath.Base(name) != name || !strings.HasPrefix(name, "serial-data-") || !strings.HasSuffix(name, ".sqlite3") {
 			continue
 		}
 		path := filepath.Join(dir, name)
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			out = append(out, pendingVolume{path: path})
+			out = append(out, pendingVolume{path: path, closeAt: item.CloseAt})
 		}
 	}
 	return out
@@ -94,10 +101,10 @@ func (s *Store) writeManifestLocked(active string) error {
 	manifest := volumeManifest{Version: 1, Active: filepath.Base(active), UpdatedAt: time.Now().UnixMilli()}
 	for _, pending := range s.pending {
 		if pending.path != "" {
-			manifest.Pending = append(manifest.Pending, filepath.Base(pending.path))
+			manifest.Pending = append(manifest.Pending, manifestPendingVolume{Name: filepath.Base(pending.path), CloseAt: pending.closeAt})
 		}
 	}
-	sort.Strings(manifest.Pending)
+	sort.Slice(manifest.Pending, func(i, j int) bool { return manifest.Pending[i].Name < manifest.Pending[j].Name })
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
@@ -165,7 +172,7 @@ func (s *Store) rotateIfNeededLocked(at time.Time) error {
 		newBGIDs[handle] = id
 	}
 
-	old := pendingVolume{path: s.path, db: s.db}
+	old := pendingVolume{path: s.path, db: s.db, closeAt: at.UnixMilli()}
 	oldReadDB := s.readDB
 	s.pending = append(s.pending, old)
 	if err := s.writeManifestLocked(candidate); err != nil {
@@ -196,13 +203,12 @@ func (s *Store) rotateIfNeededLocked(at time.Time) error {
 func copySessionToVolume(source, destination *sql.DB, oldID int64) (int64, error) {
 	var uid, protocol, target, config, mode, endpoint, parameters string
 	var started int64
-	var ended sql.NullInt64
-	if err := source.QueryRow(`SELECT session_uid,protocol,target,config_json,started_at,ended_at,mode,endpoint,parameters FROM sessions WHERE id=?`, oldID).
-		Scan(&uid, &protocol, &target, &config, &started, &ended, &mode, &endpoint, &parameters); err != nil {
+	if err := source.QueryRow(`SELECT session_uid,protocol,target,config_json,started_at,mode,endpoint,parameters FROM sessions WHERE id=?`, oldID).
+		Scan(&uid, &protocol, &target, &config, &started, &mode, &endpoint, &parameters); err != nil {
 		return 0, err
 	}
 	result, err := destination.Exec(`INSERT INTO sessions(session_uid,protocol,target,config_json,started_at,ended_at,mode,endpoint,parameters)
-		VALUES(?,?,?,?,?,?,?,?,?)`, uid, protocol, target, config, started, nullInt64Value(ended), mode, endpoint, parameters)
+		VALUES(?,?,?,?,?,NULL,?,?,?)`, uid, protocol, target, config, started, mode, endpoint, parameters)
 	if err != nil {
 		return 0, err
 	}
@@ -244,6 +250,14 @@ func (s *Store) retryPendingArchivesLocked() {
 				remaining = append(remaining, item)
 				continue
 			}
+		}
+		if item.closeAt > 0 {
+			if _, closeErr := db.Exec(`UPDATE sessions SET ended_at=? WHERE ended_at IS NULL`, item.closeAt); closeErr != nil {
+				item.db = db
+				remaining = append(remaining, item)
+				continue
+			}
+			item.closeAt = 0
 		}
 		archived, err := checkpointAndArchive(item.path, db)
 		if err != nil || !archived {

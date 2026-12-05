@@ -2,12 +2,57 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 )
+
+func flushStoreForTest(t *testing.T, store *Store) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := store.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func captureFilesForTest(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "serial-data-*.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archives, err := filepath.Glob(filepath.Join(dir, "serial-data-*.sqlite3.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, archives...)
+	sort.Strings(files)
+	return files
+}
+
+func openCaptureForTest(t *testing.T, dir, path string) *sql.DB {
+	t.Helper()
+	name := filepath.Base(path)
+	if strings.HasSuffix(name, ".sqlite3.gz") {
+		db, release, err := OpenArchiveReadOnly(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		return db
+	}
+	db, err := openSQLite(path, true, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
 
 func TestStoreLargeMetadataForcesNextSizeCheck(t *testing.T) {
 	oldLimit := databaseSizeLimit
@@ -27,6 +72,7 @@ func TestStoreLargeMetadataForcesNextSizeCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			oldPath := s.path
 			largeSource := strings.Repeat("x", 3<<20)
 			switch writer {
 			case "received":
@@ -39,12 +85,9 @@ func TestStoreLargeMetadataForcesNextSizeCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldPath := s.path
-			if err := s.Received("small", []byte("data")); err != nil {
-				t.Fatal(err)
-			}
+			flushStoreForTest(t, s)
 			if s.path == oldPath {
-				t.Fatal("large metadata growth was not checked before the next small record")
+				t.Fatal("large metadata did not rotate the volume after batch commit")
 			}
 		})
 	}
@@ -52,11 +95,11 @@ func TestStoreLargeMetadataForcesNextSizeCheck(t *testing.T) {
 
 // Every writer must keep raw bytes and session ownership across a date change.
 func TestStoreWritersAcrossDateRotation(t *testing.T) {
-	s, err := OpenStore(t.TempDir())
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	if err := s.StartSession("main", "endpoint", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -78,29 +121,25 @@ func TestStoreWritersAcrossDateRotation(t *testing.T) {
 		}
 	}
 	write()
+	flushStoreForTest(t, s)
 	oldPath := s.path
-	// Exercise future and then current packet dates without sleeping until midnight.
 	if err := s.Record(Packet{Source: "packet", Data: raw, ID: "next-day", Timestamp: time.Now().AddDate(0, 0, 1)}); err != nil {
 		t.Fatal(err)
 	}
+	flushStoreForTest(t, s)
 	if s.path == oldPath {
 		t.Fatal("date change did not rotate capture")
 	}
 	write()
-	s.Close()
-	files, err := filepath.Glob(filepath.Join(s.dir, "serial-data-*.sqlite3"))
-	if err != nil {
+	flushStoreForTest(t, s)
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
-	for _, path := range files {
-		db, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, path := range captureFilesForTest(t, dir) {
+		db := openCaptureForTest(t, dir, path)
 		rows, err := db.Query(`SELECT r.source, r.raw_data, COALESCE(s.mode, '') FROM received_data r LEFT JOIN sessions s ON s.id=r.session_id`)
 		if err != nil {
-			db.Close()
 			t.Fatal(err)
 		}
 		for rows.Next() {
@@ -122,7 +161,6 @@ func TestStoreWritersAcrossDateRotation(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows.Close()
-		db.Close()
 	}
 	if count != 7 {
 		t.Fatalf("record count = %d, want 7", count)
@@ -133,19 +171,19 @@ func TestStoreDetectsDatabaseGrowthDuringCapture(t *testing.T) {
 	oldLimit := databaseSizeLimit
 	databaseSizeLimit = 16 << 20
 	t.Cleanup(func() { databaseSizeLimit = oldLimit })
-	s, err := OpenStore(t.TempDir())
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	if err := s.StartSession("main", "endpoint", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Received("warm", []byte("warm")); err != nil {
 		t.Fatal(err)
 	}
+	flushStoreForTest(t, s)
 	oldPath := s.path
-	// Grow the actual SQLite/WAL files outside the normal capture write path.
 	if _, err := s.db.Exec(`INSERT INTO received_data(session_id, received_at, source, size_bytes, raw_data) VALUES (?, ?, 'growth', ?, zeroblob(?))`, s.sessionID, time.Now().Format(time.RFC3339Nano), 20<<20, 20<<20); err != nil {
 		t.Fatal(err)
 	}
@@ -154,23 +192,18 @@ func TestStoreDetectsDatabaseGrowthDuringCapture(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	flushStoreForTest(t, s)
 	if s.path == oldPath {
 		t.Fatal("capture did not detect database growth within 32 writes")
 	}
-	s.Close()
-	files, err := filepath.Glob(filepath.Join(s.dir, "serial-data-*.sqlite3"))
-	if err != nil {
+	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	count := 0
-	for _, path := range files {
-		db, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, path := range captureFilesForTest(t, dir) {
+		db := openCaptureForTest(t, dir, path)
 		var n int
-		err = db.QueryRow(`SELECT COUNT(*) FROM received_data WHERE source='capture' AND raw_data=x'64617461'`).Scan(&n)
-		db.Close()
+		err := db.QueryRow(`SELECT COUNT(*) FROM received_data WHERE source='capture' AND raw_data=x'64617461'`).Scan(&n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,32 +232,33 @@ func TestBackgroundSessionSurvivesRotation(t *testing.T) {
 	if err != nil || handle == 0 {
 		t.Fatalf("NewSession = %d, %v", handle, err)
 	}
-	if err := s.ReceivedForSession(handle, "vs", make([]byte, 80<<10)); err != nil { // 触发轮换
+	if err := s.ReceivedForSession(handle, "vs", make([]byte, 80<<10)); err != nil {
 		t.Fatal(err)
 	}
+	flushStoreForTest(t, s)
 	if err := s.ReceivedForSession(handle, "vs", []byte("after")); err != nil {
 		t.Fatal(err)
 	}
+	flushStoreForTest(t, s)
 	s.EndSession()
 	if err := s.StartSession("主连接B", "b", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.EndSessionID(handle)
-	if err := s.ReceivedForSession(handle, "vs", []byte("ended")); err != nil { // 已结束的句柄不再写
+	if err := s.ReceivedForSession(handle, "vs", []byte("ended")); err != nil {
 		t.Fatal(err)
 	}
-	s.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	files, _ := filepath.Glob(filepath.Join(dir, "serial-data-*.sqlite3"))
+	files := captureFilesForTest(t, dir)
 	if len(files) < 2 {
 		t.Fatalf("expected rotation, files = %v", files)
 	}
 	rows := 0
 	for _, f := range files {
-		db, err := sql.Open("sqlite", f)
-		if err != nil {
-			t.Fatal(err)
-		}
+		db := openCaptureForTest(t, dir, f)
 		r, err := db.Query(`SELECT COALESCE(s.mode, ''), s.ended_at IS NOT NULL, r.size_bytes FROM received_data r LEFT JOIN sessions s ON s.id = r.session_id WHERE r.source = 'vs'`)
 		if err != nil {
 			t.Fatal(err)
@@ -245,7 +279,6 @@ func TestBackgroundSessionSurvivesRotation(t *testing.T) {
 			}
 		}
 		r.Close()
-		db.Close()
 	}
 	if rows != 2 {
 		t.Fatalf("virtual serial rows = %d, want 2", rows)

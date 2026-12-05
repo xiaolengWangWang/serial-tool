@@ -217,3 +217,17 @@ done
 ```
 
 运行测试:`go test ./...`
+
+
+## SQLite 统一数据库 v1.6.0
+
+CommBox 本地采集记录库按统一 SQLite v1.6.0 设计实施：
+
+- 统一使用纯 Go 驱动 `modernc.org/sqlite v1.60.1`，写连接单连接池、读连接只读有界连接池。
+- 采集记录进入有界异步队列（4096 条），按最多 100 条或 150 ms 批量事务提交；提供接收、提交、队满、未提交和结果未知统计。
+- 使用 `sessions / events / event_payloads` 热冷分离结构，原始报文 BLOB 不进入事件列表查询；FTS5 使用 external-content 索引和维护触发器。
+- 旧活动库通过 `VACUUM INTO` 快照迁移，完成完整性和外键检查后原子替换，并保留迁移前备份。
+- 数据卷按 50 MB 逻辑大小轮换，使用活动卷清单；WAL 检查点完成后 GZIP 归档，验证解压 SHA-256，默认保留 10 份，解压缓存最多 3 份。
+- 提供只读游标查询、FTS 搜索、原始报文按需读取、`VACUUM INTO` 快照和本地 AI JSON 诊断包。诊断包默认隐藏设备目标地址与原始报文，不会自动上传。
+
+详细实现和验收范围见 [SQLite v1.6.0 实施记录](docs/sqlite-unified-v1.6.0-implementation.md)。该数据库规范版本不等同于 CommBox 产品版本；正式产品版本将在完整验收后确定。

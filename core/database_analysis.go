@@ -188,14 +188,21 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 		if err != nil {
 			return "", fmt.Errorf("数据库 %s：%w", name, err)
 		}
-		defer db.Close()
-		defer release()
+		defer func() {
+			_ = db.Close()
+			release()
+		}()
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return "", fmt.Errorf("打开只读数据库 %s 失败：%w", name, err)
 		}
 		defer tx.Rollback()
 		s := &analysisSource{name: name, tx: tx}
+		schemaRows, schemaErr := tx.QueryContext(ctx, `SELECT raw_data FROM received_data LIMIT 0`)
+		if schemaErr != nil {
+			return "", fmt.Errorf("数据库 %s 缺少原始报文兼容字段：%w", name, schemaErr)
+		}
+		_ = schemaRows.Close()
 		err = tx.QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN r.capture_direction = 'RX' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN r.capture_direction = 'TX' THEN 1 ELSE 0 END), 0),
@@ -280,8 +287,8 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 		if err := p.source.tx.QueryRowContext(ctx, `SELECT raw_data FROM received_data WHERE id = ?`, p.id).Scan(&raw); err != nil {
 			return "", fmt.Errorf("读取数据库 %s 记录 %d 原始负载失败：%w", p.source.name, p.id, err)
 		}
-		if int64(len(raw)) != p.size {
-			return "", fmt.Errorf("记录 %d 原始负载长度不一致", p.id)
+		if raw == nil || int64(len(raw)) != p.size {
+			return "", fmt.Errorf("记录 %d 原始负载缺失或长度不一致", p.id)
 		}
 		// 输出原始 HEX，协议由 AI 据字节判定，不附带可能误导的派生解析（数据类型候选等）；
 		// 大包仅预览前若干字节，避免报告膨胀。例外是 ModbusSummary：CRC 这类要精确计算的

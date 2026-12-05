@@ -19,16 +19,16 @@ type AIDiagnosticOptions struct {
 }
 
 type aiDiagnosticDocument struct {
-	FormatVersion string                ¤json:"format_version"¤
-	DatabaseSpec  string                ¤json:"database_spec"¤
-	VolumeID      string                ¤json:"volume_id"¤
-	GeneratedAt   string                ¤json:"generated_at"¤
-	RangeStartMS  int64                 ¤json:"range_start_ms,omitempty"¤
-	RangeEndMS    int64                 ¤json:"range_end_ms,omitempty"¤
-	Truncated     bool                  ¤json:"truncated"¤
-	Sessions      []aiDiagnosticSession ¤json:"sessions"¤
-	ErrorGroups   []aiDiagnosticGroup   ¤json:"error_groups"¤
-	FaultWindows  []aiDiagnosticWindow  ¤json:"fault_windows"¤
+	FormatVersion string                `json:"format_version"`
+	DatabaseSpec  string                `json:"database_spec"`
+	VolumeID      string                `json:"volume_id"`
+	GeneratedAt   string                `json:"generated_at"`
+	RangeStartMS  int64                 `json:"range_start_ms,omitempty"`
+	RangeEndMS    int64                 `json:"range_end_ms,omitempty"`
+	Truncated     bool                  `json:"truncated"`
+	Sessions      []aiDiagnosticSession `json:"sessions"`
+	ErrorGroups   []aiDiagnosticGroup   `json:"error_groups"`
+	FaultWindows  []aiDiagnosticWindow  `json:"fault_windows"`
 }
 
 type aiDiagnosticSession struct {
