@@ -51,6 +51,13 @@ var schemaDDL = []string{
 		summary     TEXT    NOT NULL DEFAULT '',
 		meta_json   TEXT    NOT NULL DEFAULT '{}'
 	) STRICT`,
+	`CREATE TABLE legacy_imports (
+		source_path TEXT PRIMARY KEY,
+		fingerprint TEXT NOT NULL UNIQUE,
+		imported_at INTEGER NOT NULL,
+		sessions_imported INTEGER NOT NULL,
+		events_imported INTEGER NOT NULL
+	) STRICT`,
 	`CREATE TABLE event_payloads (
 		event_id  INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
 		raw_bytes BLOB    NOT NULL
@@ -251,7 +258,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 }
 
 func validateUnifiedSchema(ctx context.Context, db *sql.DB) error {
-	for _, name := range []string{"schema_migrations", "sessions", "events", "event_payloads", "events_fts"} {
+	for _, name := range []string{"schema_migrations", "sessions", "events", "event_payloads", "legacy_imports", "events_fts"} {
 		objectType := "table"
 		if name == "events_fts" {
 			objectType = "table"
