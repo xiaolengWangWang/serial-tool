@@ -10,6 +10,13 @@ on:
           - windows-android
           - all
         default: windows
+      compression_level:
+        description: Windows 7z compression level (5 faster, 9 smallest)
+        type: choice
+        options:
+          - '5'
+          - '9'
+        default: '5'
       publish:
         description: Publish a release after all platform builds and tests pass
         type: boolean
@@ -17,8 +24,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: commbox-release
-  cancel-in-progress: false
+  group: ${{ inputs.publish && 'commbox-release' || format('commbox-validation-{0}', github.ref) }}
+  cancel-in-progress: ${{ !inputs.publish }}
 jobs:
   build:
     strategy:
@@ -26,13 +33,17 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.scope == 'all' && '[{"runner":"windows-2025","platform":"windows-amd64"},{"runner":"macos-15","platform":"darwin-arm64"},{"runner":"macos-15-intel","platform":"darwin-amd64"},{"runner":"ubuntu-24.04","platform":"linux-amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-arm64"}]' || '[{"runner":"windows-2025","platform":"windows-amd64"}]') }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
       - name: Test
         run: go test -count=1 -timeout=5m ./...
       - name: Build Windows
@@ -40,6 +51,7 @@ jobs:
         shell: pwsh
         env:
           RELEASE_PUBLISH: ${{ inputs.publish }}
+          COMPRESSION_LEVEL: ${{ inputs.compression_level }}
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
           if ($env:RELEASE_PUBLISH -eq 'true') {
@@ -53,22 +65,25 @@ jobs:
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
           # 完整 7z 与只含主程序的 GUI.zip / GUI.7z,逐文件核对 SHA256
-          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
+          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel ([int]$env:COMPRESSION_LEVEL)
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
         run: bash scripts/build-unix.sh
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
+          compression-level: 0
           path: build/release/*
           if-no-files-found: error
   android:
     if: inputs.scope == 'all' || inputs.scope == 'windows-android'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,10 +96,12 @@ jobs:
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
       - name: Test and build debug APK
         run: |
-          gradle -p apps/android :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug
+          gradle --build-cache -p apps/android :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.publish }}
         with:
           name: commbox-android-debug
+          compression-level: 0
           path: apps/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Prepare signed release keystore
@@ -110,7 +127,7 @@ jobs:
         run: |
           version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
           version_code=$(git rev-list --count HEAD)
-          gradle -p apps/android :app:assembleRelease -PreleaseVersion="$version" -PreleaseVersionCode="$version_code"
+          gradle --build-cache -p apps/android :app:assembleRelease -PreleaseVersion="$version" -PreleaseVersionCode="$version_code"
           apk=$(find apps/android/app/build/outputs/apk/release -name '*.apk' -print -quit)
           test -n "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk"
@@ -122,12 +139,14 @@ jobs:
         if: inputs.publish
         with:
           name: release-android
+          compression-level: 0
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
     if: ${{ always() && inputs.publish && needs.build.result == 'success' && (inputs.scope == 'windows' || needs.android.result == 'success') }}
     needs: [build, android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
