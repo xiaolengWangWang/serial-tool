@@ -16,15 +16,14 @@ const CurrentSchemaVersion = 1
 type SchemaKind string
 
 const (
-	SchemaUnknown   SchemaKind = "unknown"
-	SchemaLegacy    SchemaKind = "legacy"
-	SchemaUnified   SchemaKind = "unified"
+	SchemaUnknown    SchemaKind = "unknown"
+	SchemaUnified    SchemaKind = "unified"
 	SchemaIncomplete SchemaKind = "incomplete"
 )
 
 var (
-	ErrLegacyReadOnly = errors.New("legacy database is read-only; migrate a verified copy")
-	ErrFutureSchema   = errors.New("database schema version is newer than this application")
+	ErrUnsupportedSchema = errors.New("unsupported SQLite schema; only the unified v1.6 schema is supported")
+	ErrFutureSchema      = errors.New("database schema version is newer than this application")
 )
 
 var schemaDDL = []string{
@@ -50,13 +49,6 @@ var schemaDDL = []string{
 		payload_len INTEGER NOT NULL DEFAULT 0,
 		summary     TEXT    NOT NULL DEFAULT '',
 		meta_json   TEXT    NOT NULL DEFAULT '{}'
-	) STRICT`,
-	`CREATE TABLE legacy_imports (
-		source_path TEXT PRIMARY KEY,
-		fingerprint TEXT NOT NULL UNIQUE,
-		imported_at INTEGER NOT NULL,
-		sessions_imported INTEGER NOT NULL,
-		events_imported INTEGER NOT NULL
 	) STRICT`,
 	`CREATE TABLE event_payloads (
 		event_id  INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
@@ -122,8 +114,8 @@ var schemaDDL = []string{
 		LIMIT 500`,
 }
 
-// DetectSchema distinguishes immutable legacy capture files from v1.6 volumes.
-// It never changes the database.
+// DetectSchema recognizes only explicitly versioned unified databases.
+// Previous/unversioned database layouts remain unknown and are never migrated.
 func DetectSchema(ctx context.Context, db *sql.DB) (SchemaKind, int, error) {
 	if db == nil {
 		return SchemaUnknown, 0, errors.New("nil database")
@@ -132,28 +124,17 @@ func DetectSchema(ctx context.Context, db *sql.DB) (SchemaKind, int, error) {
 	if err != nil {
 		return SchemaUnknown, 0, err
 	}
-	if hasMigrations {
-		var version int
-		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
-			return SchemaIncomplete, 0, err
-		}
-		if version == 0 {
-			return SchemaIncomplete, 0, nil
-		}
-		return SchemaUnified, version, nil
+	if !hasMigrations {
+		return SchemaUnknown, 0, nil
 	}
-	hasSessions, err := hasObject(ctx, db, "table", "sessions")
-	if err != nil {
-		return SchemaUnknown, 0, err
+	var version int
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&version); err != nil {
+		return SchemaIncomplete, 0, err
 	}
-	hasReceived, err := hasObject(ctx, db, "table", "received_data")
-	if err != nil {
-		return SchemaUnknown, 0, err
+	if version == 0 {
+		return SchemaIncomplete, 0, nil
 	}
-	if hasSessions && hasReceived {
-		return SchemaLegacy, 0, nil
-	}
-	return SchemaUnknown, 0, nil
+	return SchemaUnified, version, nil
 }
 
 func hasObject(ctx context.Context, db *sql.DB, objectType, name string) (bool, error) {
@@ -165,8 +146,8 @@ func hasObject(ctx context.Context, db *sql.DB, objectType, name string) (bool, 
 	return exists == 1, err
 }
 
-// Migrate initializes a new v1.6 volume. Legacy databases are deliberately
-// rejected here: conversion must happen in a separate, verified copy.
+// Migrate initializes a new unified v1.6 database or validates an existing v1.6 database.
+// Unversioned databases with user objects are rejected without schema or journal changes.
 func Migrate(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil database")
@@ -174,58 +155,62 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout=5000`); err != nil {
-		return fmt.Errorf("set busy_timeout: %w", err)
-	}
-	var journalMode string
-	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode=WAL`).Scan(&journalMode); err != nil {
-		return fmt.Errorf("enable WAL: %w", err)
-	}
-	if !strings.EqualFold(journalMode, "wal") {
-		return fmt.Errorf("SQLite refused WAL mode: %q", journalMode)
-	}
-	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys=ON`); err != nil {
-		return fmt.Errorf("enable foreign keys: %w", err)
-	}
-	var foreignKeys int
-	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
-		return fmt.Errorf("verify foreign keys: %w", err)
-	}
-	if foreignKeys != 1 {
-		return errors.New("SQLite foreign_keys pragma did not take effect")
-	}
-	if _, err := db.ExecContext(ctx, `PRAGMA synchronous=NORMAL`); err != nil {
-		return fmt.Errorf("set synchronous: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, `PRAGMA temp_store=MEMORY`); err != nil {
-		return fmt.Errorf("set temp_store: %w", err)
-	}
-
 	kind, version, err := DetectSchema(ctx, db)
 	if err != nil {
 		return fmt.Errorf("detect schema: %w", err)
 	}
 	switch kind {
-	case SchemaLegacy:
-		return ErrLegacyReadOnly
 	case SchemaUnified:
 		if version > CurrentSchemaVersion {
 			return fmt.Errorf("%w: found %d, supported %d", ErrFutureSchema, version, CurrentSchemaVersion)
 		}
 		if version != CurrentSchemaVersion {
-			return fmt.Errorf("unsupported schema migration path: %d -> %d", version, CurrentSchemaVersion)
+			return fmt.Errorf("unsupported schema version: found %d, supported %d", version, CurrentSchemaVersion)
 		}
-		return validateUnifiedSchema(ctx, db)
+		if err := validateUnifiedSchema(ctx, db); err != nil {
+			return err
+		}
 	case SchemaIncomplete:
 		return errors.New("incomplete schema_migrations table; refusing automatic repair")
+	case SchemaUnknown:
+		var objects int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").Scan(&objects); err != nil {
+			return fmt.Errorf("inspect unversioned database: %w", err)
+		}
+		if objects != 0 {
+			return ErrUnsupportedSchema
+		}
 	}
 
-	hasSessions, err := hasObject(ctx, db, "table", "sessions")
-	if err != nil {
-		return err
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+		return fmt.Errorf("set busy_timeout: %w", err)
 	}
-	if hasSessions {
-		return errors.New("unversioned sessions table found; refusing to modify an unknown database")
+	var journalMode string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
+		return fmt.Errorf("enable WAL: %w", err)
+	}
+	if !strings.EqualFold(journalMode, "wal") {
+		return fmt.Errorf("SQLite refused WAL mode: %q", journalMode)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
+		return fmt.Errorf("enable foreign keys: %w", err)
+	}
+	var foreignKeys int
+	if err := db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		return fmt.Errorf("verify foreign keys: %w", err)
+	}
+	if foreignKeys != 1 {
+		return errors.New("SQLite foreign_keys pragma did not take effect")
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA synchronous=NORMAL"); err != nil {
+		return fmt.Errorf("set synchronous: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA temp_store=MEMORY"); err != nil {
+		return fmt.Errorf("set temp_store: %w", err)
+	}
+
+	if kind == SchemaUnified {
+		return nil
 	}
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -234,10 +219,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE schema_migrations (
-		version INTEGER PRIMARY KEY,
-		applied_at INTEGER NOT NULL
-	) STRICT`); err != nil {
+	if _, err := tx.ExecContext(ctx, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT"); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 	for i, statement := range schemaDDL {
@@ -246,7 +228,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
+		"INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
 		CurrentSchemaVersion, time.Now().UTC().UnixMilli(),
 	); err != nil {
 		return fmt.Errorf("record schema migration: %w", err)
@@ -258,7 +240,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 }
 
 func validateUnifiedSchema(ctx context.Context, db *sql.DB) error {
-	for _, name := range []string{"schema_migrations", "sessions", "events", "event_payloads", "legacy_imports", "events_fts"} {
+	for _, name := range []string{"schema_migrations", "sessions", "events", "event_payloads", "events_fts"} {
 		objectType := "table"
 		if name == "events_fts" {
 			objectType = "table"

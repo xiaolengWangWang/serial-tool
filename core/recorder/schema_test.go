@@ -101,7 +101,7 @@ func TestUnifiedSchemaForeignKeysCountersFTSAndViews(t *testing.T) {
 	}
 }
 
-func TestMigrateRefusesLegacyDatabaseWithoutMutatingIt(t *testing.T) {
+func TestMigrateRejectsUnversionedDatabaseWithoutMutatingIt(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	if _, err := db.Exec(`CREATE TABLE sessions(id INTEGER PRIMARY KEY, started_at TEXT, ended_at TEXT, mode TEXT, endpoint TEXT, parameters TEXT)`); err != nil {
@@ -114,11 +114,18 @@ func TestMigrateRefusesLegacyDatabaseWithoutMutatingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kind != SchemaLegacy {
-		t.Fatalf("schema kind = %s, want legacy", kind)
+	if kind != SchemaUnknown {
+		t.Fatalf("schema kind = %s, want unknown", kind)
 	}
-	if err := Migrate(ctx, db); !errors.Is(err, ErrLegacyReadOnly) {
-		t.Fatalf("Migrate error = %v, want ErrLegacyReadOnly", err)
+	if err := Migrate(ctx, db); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("Migrate error = %v, want ErrUnsupportedSchema", err)
+	}
+	var journalMode string
+	if err := db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatal(err)
+	}
+	if journalMode != "delete" {
+		t.Fatalf("rejected database journal mode changed to %q", journalMode)
 	}
 	var exists int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='received_data'`).Scan(&exists); err != nil {
