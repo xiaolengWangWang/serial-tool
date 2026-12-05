@@ -64,7 +64,7 @@ func TestDatabaseAnalysisFilteringAndChronologicalOutput(t *testing.T) {
 	db := analysisTestDB(t, dir, name)
 	insertAnalysisEvent(t, db, "tcp-session", "2026-09-10T00:00:00Z", "TX", "TCP", "SUCCESS", []byte{0,1,0,0,0,6,1,3,0,0,0,10})
 	insertAnalysisEvent(t, db, "serial-session", "2026-09-10T00:00:01Z", "RX", "SERIAL", "SUCCESS", []byte{1,3,0,0,0,10,0xc5,0xcd})
-	insertAnalysisEvent(t, db, "serial-session", "2026-09-10T00:00:01.500Z", "SYS", "SERIAL", "ERROR", []byte("ERROR SYS test event"))
+	insertAnalysisEvent(t, db, "serial-session", "2026-09-10T00:00:01.500Z", "SYS", "SERIAL", "ERROR", []byte("connection lost"))
 	insertAnalysisEvent(t, db, "serial-session", "2026-09-10T00:00:02.001Z", "TX", "SERIAL", "SUCCESS", []byte{9})
 	sealAnalysisDB(t, db)
 
@@ -78,7 +78,7 @@ func TestDatabaseAnalysisFilteringAndChronologicalOutput(t *testing.T) {
 			if err != nil { t.Fatal(err) }
 			requireAnalysisContains(t, report, tc.counts)
 			if tc.direction == "ALL" {
-				requireAnalysisContains(t, report, "HEX：", "实际详细解析：3 条", "connection lost")
+				requireAnalysisContains(t, report, "HEX：", "实际详细解析：3 条", "ERROR SYS test event")
 				if strings.Index(report, "事件 #1 |") > strings.Index(report, "事件 #2 |") {
 					t.Fatal("event details are not chronological")
 				}
