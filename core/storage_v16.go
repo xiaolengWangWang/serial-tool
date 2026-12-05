@@ -245,6 +245,121 @@ func ensureUnifiedSchema(ctx context.Context, db *sql.DB) error {
 	return recorder.Migrate(ctx, db)
 }
 
+
+type UnifiedSession struct {
+	UID        string
+	Protocol   string
+	Target     string
+	ConfigJSON string
+	StartedAt  int64
+}
+
+// EnsureSession creates the per-volume row for a stable cross-volume session UID.
+// Reusing a UID with different protocol, target or start time is rejected.
+func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) error {
+	if ctx == nil { ctx = context.Background() }
+	if strings.TrimSpace(session.UID) == "" { return errors.New("session_uid 不能为空") }
+	switch session.Protocol {
+	case "modbus", "s7", "opcua", "serial", "tcp", "udp", "http":
+	default: return fmt.Errorf("不支持的协议：%q", session.Protocol)
+	}
+	if session.StartedAt <= 0 { return errors.New("started_at 必须为 UTC Unix 毫秒正数") }
+	if session.ConfigJSON == "" { session.ConfigJSON = "{}" }
+	if !json.Valid([]byte(session.ConfigJSON)) { return errors.New("config_json 不是有效 JSON") }
+
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	tx, err := u.writer.BeginTx(ctx, nil)
+	if err != nil { return err }
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+		session.UID, session.Protocol, session.Target, session.ConfigJSON, session.StartedAt); err != nil {
+		return fmt.Errorf("创建会话 %s 失败：%w", session.UID, err)
+	}
+	var protocol, target string
+	var startedAt int64
+	if err := tx.QueryRowContext(ctx, "SELECT protocol, target, started_at FROM sessions WHERE session_uid=?", session.UID).
+		Scan(&protocol, &target, &startedAt); err != nil {
+		return err
+	}
+	if protocol != session.Protocol || target != session.Target || startedAt != session.StartedAt {
+		return fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", session.UID)
+	}
+	return tx.Commit()
+}
+
+// EndSession marks the session row in this volume as ended. A missing row is
+// reported rather than silently treating a failed session creation as success.
+func (u *UnifiedDB) EndSession(ctx context.Context, sessionUID string, endedAt int64) error {
+	if ctx == nil { ctx = context.Background() }
+	if strings.TrimSpace(sessionUID) == "" { return errors.New("session_uid 不能为空") }
+	if endedAt <= 0 { return errors.New("ended_at 必须为 UTC Unix 毫秒正数") }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	result, err := u.writer.ExecContext(ctx,
+		"UPDATE sessions SET ended_at=CASE WHEN ended_at IS NULL OR ended_at<? THEN ? ELSE ended_at END WHERE session_uid=?",
+		endedAt, endedAt, sessionUID)
+	if err != nil { return err }
+	affected, err := result.RowsAffected()
+	if err != nil { return err }
+	if affected == 0 { return sql.ErrNoRows }
+	return nil
+}
+
+// RecentSessions returns deduplicated connection profiles from v1.6 session rows.
+func (u *UnifiedDB) RecentSessions(ctx context.Context, limit int) ([]SessionInfo, error) {
+	if ctx == nil { ctx = context.Background() }
+	if limit <= 0 { limit = 20 }
+	if limit > 100 { limit = 100 }
+	var out []SessionInfo
+	err := u.WithRead(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx,
+			"SELECT protocol, target, config_json, MAX(started_at) FROM sessions GROUP BY protocol, target, config_json ORDER BY MAX(started_at) DESC LIMIT ?",
+			limit)
+		if err != nil { return err }
+		defer rows.Close()
+		for rows.Next() {
+			var protocol, target, configJSON string
+			var startedAt int64
+			if err := rows.Scan(&protocol, &target, &configJSON, &startedAt); err != nil { return err }
+			var config struct {
+				Mode string `json:"mode"`
+				Parameters string `json:"parameters"`
+				LegacyMode string `json:"legacy_mode"`
+				LegacyParameters string `json:"legacy_parameters"`
+			}
+			if configJSON != "" { _ = json.Unmarshal([]byte(configJSON), &config) }
+			mode := config.Mode
+			if mode == "" { mode = config.LegacyMode }
+			if mode == "" { mode = protocolDisplayMode(protocol) }
+			parameters := config.Parameters
+			if parameters == "" { parameters = config.LegacyParameters }
+			out = append(out, SessionInfo{
+				Mode: mode, Endpoint: target, Parameters: parameters,
+				StartedAt: time.UnixMilli(startedAt).UTC().Format(time.RFC3339Nano),
+			})
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func protocolDisplayMode(protocol string) string {
+	switch protocol {
+	case "serial": return "串口"
+	case "tcp": return "TCP"
+	case "udp": return "UDP"
+	case "http": return "HTTP"
+	case "modbus": return "Modbus"
+	case "s7": return "S7"
+	case "opcua": return "OPC UA"
+	default: return protocol
+	}
+}
+
 func (u *UnifiedDB) Path() string { return u.path }
 func (u *UnifiedDB) Profile() DBProfile { return u.profile }
 
