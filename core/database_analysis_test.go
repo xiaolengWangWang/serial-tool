@@ -30,8 +30,14 @@ func analysisTestDB(t *testing.T) (string, string, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	for _, mode := range []string{"TCP 客户端", "UDP 服务端", "串口"} {
-		if _, err := db.Exec(`INSERT INTO sessions(started_at, mode, endpoint, parameters) VALUES (?, ?, '', '')`, analysisStart, mode); err != nil {
+	startMS, err := time.Parse(time.RFC3339Nano, analysisStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, mode := range []string{"TCP 客户端", "UDP 服务端", "串口"} {
+		_, err := db.Exec(`INSERT INTO sessions(session_uid,protocol,target,config_json,started_at,mode,endpoint,parameters)
+			VALUES(?,?,?,'{}',?,?,?,?)`, "analysis-session-"+string(rune('A'+i)), protocolForMode(mode), "", startMS.UnixMilli(), mode, "", "")
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

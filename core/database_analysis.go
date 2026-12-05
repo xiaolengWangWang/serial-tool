@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,7 +18,7 @@ const analysisRecordLimit = 1_000_000
 
 func analysisFilename(name string) bool {
 	return filepath.Base(name) == name && !strings.ContainsAny(name, "/\\\x00") &&
-		strings.HasPrefix(name, "serial-data-") && strings.HasSuffix(name, ".sqlite3")
+		strings.HasPrefix(name, "serial-data-") && (strings.HasSuffix(name, ".sqlite3") || strings.HasSuffix(name, ".sqlite3.gz"))
 }
 
 // ListAnalysisDatabases lists regular capture files only, in filename order.
@@ -44,38 +43,31 @@ func ListAnalysisDatabases(dir string) ([]string, error) {
 	return files, nil
 }
 
-func openAnalysisDatabase(dir, filename string) (*sql.DB, error) {
+func openAnalysisDatabase(dir, filename string) (*sql.DB, func(), error) {
 	if !analysisFilename(filename) {
-		return nil, fmt.Errorf("仅允许数据目录内的 serial-data-*.sqlite3 基础文件名")
+		return nil, nil, fmt.Errorf("仅允许数据目录内的 serial-data-*.sqlite3 或 .sqlite3.gz 基础文件名")
 	}
-	path, err := filepath.Abs(filepath.Join(dir, filename))
-	if err != nil {
-		return nil, err
-	}
+	path := filepath.Join(dir, filename)
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, fmt.Errorf("数据库文件不可用：%w", err)
+		return nil, nil, fmt.Errorf("数据库文件不可用：%w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("数据库必须是普通文件，不接受符号链接或目录")
+		return nil, nil, fmt.Errorf("数据库必须是普通文件，不接受符号链接或目录")
 	}
-	// 采集库处于 WAL 模式，数据可能仍在 -wal 文件中；mode=ro 只读连接看不到 WAL，
-	// 会把正在写入的库误判为空库或缺表。因此正常打开以读取已提交的 WAL 内容，
-	// 并用 query_only 保证本分析连接只读不写，busy_timeout 容忍并发写入方短暂持锁。
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_pragma", "query_only(true)")
-	uriPath := filepath.ToSlash(path)
-	if !strings.HasPrefix(uriPath, "/") {
-		uriPath = "/" + uriPath
+	release := func() {}
+	if strings.HasSuffix(filename, ".sqlite3.gz") {
+		path, release, err = acquireArchive(dir, filename)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	uri := url.URL{Scheme: "file", Path: uriPath, RawQuery: q.Encode()}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := openSQLite(path, true, 1, 1)
 	if err != nil {
-		return nil, err
+		release()
+		return nil, nil, err
 	}
-	db.SetMaxOpenConns(1)
-	return db, nil
+	return db, release, nil
 }
 
 func analysisTransport(mode string) string {
@@ -192,11 +184,12 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 	var sources []*analysisSource
 	queue := &analysisQueue{}
 	for _, name := range names {
-		db, err := openAnalysisDatabase(dir, name)
+		db, release, err := openAnalysisDatabase(dir, name)
 		if err != nil {
 			return "", fmt.Errorf("数据库 %s：%w", name, err)
 		}
 		defer db.Close()
+		defer release()
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return "", fmt.Errorf("打开只读数据库 %s 失败：%w", name, err)
@@ -218,7 +211,7 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 		rxBytes += s.rxBytes
 		txBytes += s.txBytes
 		// Fetch lengths before BLOBs; each file contributes at most the global limit.
-		s.rows, err = tx.QueryContext(ctx, `SELECT r.id, r.received_at, r.capture_direction, s.mode, s.endpoint, length(r.raw_data), julianday(r.received_at)`+filter+
+		s.rows, err = tx.QueryContext(ctx, `SELECT r.id, r.received_at, r.capture_direction, s.mode, s.endpoint, r.size_bytes, julianday(r.received_at)`+filter+
 			` ORDER BY julianday(r.received_at) DESC, r.id DESC LIMIT ?`, append(args, limit)...)
 		if err != nil {
 			return "", fmt.Errorf("读取数据库 %s 失败：%w", name, err)
