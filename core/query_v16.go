@@ -76,8 +76,19 @@ func (u *UnifiedDB) QueryEventsCursor(ctx context.Context, filter EventFilter) (
 		return nil, nil, fmt.Errorf("不支持的事件方向：%q", filter.Direction)
 	}
 	volumeID := u.VolumeID()
-	if filter.Cursor != nil && filter.Cursor.VolumeID != volumeID {
-		return nil, nil, errors.New("事件游标所属分卷与当前数据库不一致")
+	if filter.Cursor != nil {
+		if filter.Cursor.VolumeID != volumeID {
+			return nil, nil, errors.New("事件游标所属分卷与当前数据库不一致")
+		}
+		if filter.Cursor.EventID <= 0 {
+			return nil, nil, errors.New("事件游标 event_id 必须为正数")
+		}
+	}
+	if filter.FromMS < 0 || filter.ToMS < 0 {
+		return nil, nil, errors.New("事件时间范围不能为负数")
+	}
+	if filter.FromMS > 0 && filter.ToMS > 0 && filter.FromMS > filter.ToMS {
+		return nil, nil, errors.New("事件开始时间不能晚于结束时间")
 	}
 	query := strings.Builder{}
 	query.WriteString("SELECT e.id,s.session_uid,s.protocol,s.target,e.request_id,e.direction,e.status,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events e JOIN sessions s ON s.id=e.session_id WHERE 1=1")
@@ -129,6 +140,7 @@ func (u *UnifiedDB) SearchEventsFTS(ctx context.Context, query, sessionUID strin
 	if ctx==nil {ctx=context.Background()}
 	query=strings.TrimSpace(query)
 	if query=="" {return nil,errors.New("全文检索内容不能为空")}
+	if len(query) > 256 { return nil, errors.New("全文检索表达式不能超过 256 字节") }
 	limit=normalizeEventLimit(limit)
 	var records []EventRecord
 	err:=u.WithRead(ctx,func(tx *sql.Tx)error{
