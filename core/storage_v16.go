@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -297,17 +298,15 @@ func (u *UnifiedDB) RecentSessions(ctx context.Context, limit int) ([]SessionInf
 			var startedAt int64
 			if err := rows.Scan(&protocol, &target, &configJSON, &startedAt); err != nil { return err }
 			var config struct {
-				Mode string `json:"mode"`
+				Mode       string `json:"mode"`
 				Parameters string `json:"parameters"`
-				LegacyMode string `json:"legacy_mode"`
-				LegacyParameters string `json:"legacy_parameters"`
 			}
 			if configJSON != "" { _ = json.Unmarshal([]byte(configJSON), &config) }
 			mode := config.Mode
-			if mode == "" { mode = config.LegacyMode }
-			if mode == "" { mode = protocolDisplayMode(protocol) }
+			if mode == "" {
+				mode = protocolDisplayMode(protocol)
+			}
 			parameters := config.Parameters
-			if parameters == "" { parameters = config.LegacyParameters }
 			out = append(out, SessionInfo{
 				Mode: mode, Endpoint: target, Parameters: parameters,
 				StartedAt: time.UnixMilli(startedAt).UTC().Format(time.RFC3339Nano),
