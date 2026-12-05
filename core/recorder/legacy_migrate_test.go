@@ -147,6 +147,7 @@ func TestMigrateLegacyFileRefusesNonEmptyWAL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 		t.Fatal(err)
 	}
