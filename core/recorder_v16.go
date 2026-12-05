@@ -1,0 +1,330 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// UnifiedEvent is an append-only v1.6 event. Timestamps are UTC Unix milliseconds;
+// RTT is an independently measured duration in microseconds (nil means unmeasured).
+type UnifiedEvent struct {
+	SessionUID string
+	Protocol   string
+	Target     string
+	ConfigJSON string
+	StartedAt  int64
+	RequestID  string
+	Direction  string
+	Status     string
+	CreatedAt  int64
+	RTTUS      *int64
+	Payload    []byte
+	Summary    string
+	MetaJSON   string
+}
+
+func (e UnifiedEvent) validate() error {
+	if strings.TrimSpace(e.SessionUID) == "" { return errors.New("session_uid 不能为空") }
+	switch e.Protocol {
+	case "modbus", "s7", "opcua", "serial", "tcp", "udp", "http":
+	default: return fmt.Errorf("不支持的协议：%q", e.Protocol)
+	}
+	switch e.Direction {
+	case "TX", "RX", "SYS":
+	default: return fmt.Errorf("不支持的事件方向：%q", e.Direction)
+	}
+	if e.Status == "" { return errors.New("事件状态不能为空") }
+	if e.RTTUS != nil && *e.RTTUS < 0 { return errors.New("rtt_us 不能为负数") }
+	if e.CreatedAt <= 0 || e.StartedAt <= 0 { return errors.New("事件时间和会话开始时间必须为 UTC Unix 毫秒正数") }
+	if e.ConfigJSON != "" && !json.Valid([]byte(e.ConfigJSON)) { return errors.New("config_json 不是有效 JSON") }
+	if e.MetaJSON != "" && !json.Valid([]byte(e.MetaJSON)) { return errors.New("meta_json 不是有效 JSON") }
+	return nil
+}
+
+// InsertEventsBatch commits session metadata, hot event rows and cold BLOB rows
+// in one transaction. It returns only after Commit succeeds.
+func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	if len(batch) > 100 {
+		return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("单批最多 100 条事件，实际 %d 条", len(batch))}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for i := range batch {
+		if err := batch[i].validate(); err != nil {
+			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("第 %d 条事件无效：%w", i+1, err)}
+		}
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil {
+		return errors.New("SQLite 数据库已关闭")
+	}
+	tx, err := u.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return &BatchWriteError{Stage: "begin", Err: err}
+	}
+	defer tx.Rollback()
+
+	sessionIDs := make(map[string]int64)
+	sessionMetadata := make(map[string]UnifiedEvent)
+	for _, event := range batch {
+		if prior, ok := sessionMetadata[event.SessionUID]; ok {
+			if prior.Protocol != event.Protocol || prior.Target != event.Target || prior.StartedAt != event.StartedAt {
+				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("同一 session_uid %s 携带了不一致的会话元数据", event.SessionUID)}
+			}
+		} else {
+			sessionMetadata[event.SessionUID] = event
+		}
+
+		sessionID, ok := sessionIDs[event.SessionUID]
+		if !ok {
+			config := event.ConfigJSON
+			if config == "" {
+				config = "{}"
+			}
+			_, err = tx.ExecContext(ctx,
+				"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+				event.SessionUID, event.Protocol, event.Target, config, event.StartedAt)
+			if err != nil {
+				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
+			}
+			var existingProtocol, existingTarget string
+			var existingStartedAt int64
+			if err = tx.QueryRowContext(ctx, "SELECT id, protocol, target, started_at FROM sessions WHERE session_uid = ?", event.SessionUID).
+				Scan(&sessionID, &existingProtocol, &existingTarget, &existingStartedAt); err != nil {
+				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
+			}
+			if existingProtocol != event.Protocol || existingTarget != event.Target || existingStartedAt != event.StartedAt {
+				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
+			}
+			sessionIDs[event.SessionUID] = sessionID
+		}
+
+		meta := event.MetaJSON
+		if meta == "" {
+			meta = "{}"
+		}
+		var rtt any
+		if event.RTTUS != nil {
+			rtt = *event.RTTUS
+		}
+		result, execErr := tx.ExecContext(ctx,
+			"INSERT INTO events(session_id, request_id, direction, status, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,?,?,?,?,?,?,?)",
+			sessionID, event.RequestID, event.Direction, event.Status, event.CreatedAt, rtt, len(event.Payload), event.Summary, meta)
+		if execErr != nil {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件 %s 失败：%w", event.SessionUID, execErr)}
+		}
+		eventID, execErr := result.LastInsertId()
+		if execErr != nil {
+			return &BatchWriteError{Stage: "write", Err: execErr}
+		}
+		payload := event.Payload
+		if payload == nil {
+			payload = []byte{}
+		}
+		if _, execErr = tx.ExecContext(ctx, "INSERT INTO event_payloads(event_id, raw_bytes) VALUES(?,?)", eventID, payload); execErr != nil {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件载荷 %d 失败：%w", eventID, execErr)}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		// The caller must not blindly replay this batch: SQLite may have committed
+		// before the connection reported an error.
+		return &BatchWriteError{Stage: "commit", Err: fmt.Errorf("提交 SQLite 事件批次失败：%w", err)}
+	}
+	return nil
+}
+
+// UnifiedRecorder accepts events without blocking serial I/O. Accepted means
+// queued in process memory, not durable; only committed metrics indicate durability.
+type UnifiedRecorder struct {
+	db *UnifiedDB
+	writeBatch func(context.Context, []UnifiedEvent) error
+	queue chan UnifiedEvent
+	batchSize int
+	flush time.Duration
+	mu sync.Mutex
+	closed bool
+	fatalErr error
+	failedBatch []UnifiedEvent
+	outcomeUnknown int64
+	done chan struct{}
+	accepted atomic.Int64
+	rejectedFull atomic.Int64
+	rejectedClose atomic.Int64
+	committed atomic.Int64
+}
+
+func NewUnifiedRecorder(db *UnifiedDB) (*UnifiedRecorder, error) {
+	if db == nil { return nil, errors.New("UnifiedDB 不能为空") }
+	r := &UnifiedRecorder{db:db, queue:make(chan UnifiedEvent,4096), batchSize:100, flush:150*time.Millisecond, done:make(chan struct{})}
+	go r.run()
+	return r,nil
+}
+
+type EnqueueResult string
+const (
+	EnqueueAccepted EnqueueResult = "accepted"
+	EnqueueFull EnqueueResult = "rejected_full"
+	EnqueueClosed EnqueueResult = "rejected_closed"
+)
+
+func (r *UnifiedRecorder) Enqueue(event UnifiedEvent) EnqueueResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.fatalErr != nil { r.rejectedClose.Add(1); return EnqueueClosed }
+	// Enqueue transfers ownership to the recorder. Callers may immediately reuse
+	// their receive buffer, so the queued payload must be an immutable copy.
+	event.Payload = append([]byte(nil), event.Payload...)
+	if event.RTTUS != nil {
+		value := *event.RTTUS
+		event.RTTUS = &value
+	}
+	select {
+	case r.queue <- event: r.accepted.Add(1); return EnqueueAccepted
+	default: r.rejectedFull.Add(1); return EnqueueFull
+	}
+}
+
+type RecorderStats struct {
+	Accepted int64
+	RejectedFull int64
+	RejectedClose int64
+	Committed int64
+	Uncommitted int64
+	FailedBatch int64
+	OutcomeUnknown int64
+	QueueDepth int
+	QueueCapacity int
+}
+
+func (r *UnifiedRecorder) Stats() RecorderStats {
+	r.mu.Lock()
+	failed := int64(len(r.failedBatch))
+	unknown := r.outcomeUnknown
+	r.mu.Unlock()
+	accepted, committed := r.accepted.Load(), r.committed.Load()
+	return RecorderStats{
+		Accepted: accepted, RejectedFull: r.rejectedFull.Load(), RejectedClose: r.rejectedClose.Load(),
+		Committed: committed, Uncommitted: accepted - committed, FailedBatch: failed,
+		OutcomeUnknown: unknown, QueueDepth: len(r.queue), QueueCapacity: cap(r.queue),
+	}
+}
+
+func (r *UnifiedRecorder) fatalError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fatalErr
+}
+
+func (r *UnifiedRecorder) run() {
+	defer close(r.done)
+	ticker:=time.NewTicker(r.flush)
+	defer ticker.Stop()
+	batch:=make([]UnifiedEvent,0,r.batchSize)
+	flush:=func() bool {
+		if len(batch)==0 { return true }
+		var err error
+		outcomeUnknown := false
+		for attempt := 0; attempt < 3; attempt++ {
+			ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+			if r.writeBatch != nil {
+				err = r.writeBatch(ctx, batch)
+			} else {
+				err = r.db.InsertEventsBatch(ctx, batch)
+			}
+			cancel()
+			if err==nil { break }
+			var batchErr *BatchWriteError
+			if errors.As(err,&batchErr) && batchErr.Stage=="commit" {
+				outcomeUnknown=true
+				break // Never replay a batch whose commit outcome cannot be established.
+			}
+			if attempt==2 || !isRetryableSQLiteError(err) { break }
+			time.Sleep(time.Duration(50*(1<<attempt))*time.Millisecond)
+		}
+		if err!=nil {
+			r.mu.Lock()
+			r.fatalErr=fmt.Errorf("SQLite 批量写入失败（%d 条待核对）：%w",len(batch),err)
+			r.failedBatch=append(r.failedBatch,batch...)
+			if outcomeUnknown { r.outcomeUnknown += int64(len(batch)) }
+			r.mu.Unlock()
+			return false
+		}
+		r.committed.Add(int64(len(batch)))
+		batch=batch[:0]
+		return true
+	}
+	for {
+		select {
+		case event,ok:=<-r.queue:
+			if !ok {
+				if r.fatalError()==nil { _=flush() }
+				return
+			}
+			if r.fatalError()!=nil {
+				r.mu.Lock(); r.failedBatch=append(r.failedBatch,event); r.mu.Unlock()
+				continue
+			}
+			batch=append(batch,event)
+			if len(batch)>=r.batchSize { _=flush() }
+		case <-ticker.C:
+			if r.fatalError()==nil { _=flush() }
+		}
+	}
+}
+
+// Close stops intake, drains every accepted queue item and commits the final batch.
+// A failed batch is retained in memory and reported; it is never silently dropped.
+func (r *UnifiedRecorder) Close(ctx context.Context) error {
+	if ctx==nil { ctx=context.Background() }
+	r.mu.Lock()
+	if !r.closed { r.closed=true; close(r.queue) }
+	r.mu.Unlock()
+	select {
+	case <-r.done:
+		r.mu.Lock(); defer r.mu.Unlock()
+		if r.fatalErr!=nil { return fmt.Errorf("%w; 未提交 %d 条",r.fatalErr,len(r.failedBatch)) }
+		if got:=r.accepted.Load()-r.committed.Load(); got!=0 { return fmt.Errorf("关闭对账失败：已接收 %d，已提交 %d，差额 %d",r.accepted.Load(),r.committed.Load(),got) }
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("等待 SQLite 写入队列排空超时：%w；队列中仍有 %d 条",ctx.Err(),len(r.queue))
+	}
+}
+
+
+// FailedEvents returns a defensive copy of the batch retained after a fatal
+// write failure. The caller can persist it to a recovery sidecar before exit.
+func (r *UnifiedRecorder) FailedEvents() []UnifiedEvent {
+	if r == nil { return nil }
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]UnifiedEvent, len(r.failedBatch))
+	for i, event := range r.failedBatch {
+		out[i] = event
+		out[i].Payload = append([]byte(nil), event.Payload...)
+		if event.RTTUS != nil {
+			value := *event.RTTUS
+			out[i].RTTUS = &value
+		}
+	}
+	return out
+}
+
+func isRetryableSQLiteError(err error) bool {
+	if err == nil { return false }
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "database is locked") ||
+		strings.Contains(message, "database is busy") ||
+		strings.Contains(message, "sqlite_busy") ||
+		strings.Contains(message, "sqlite_locked")
+}

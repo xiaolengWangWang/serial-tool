@@ -1,0 +1,47 @@
+name: SQLite v1.6 implementation CI
+
+on:
+  push:
+    branches:
+      - feature/sqlite-unified-v1.6.0-implementation
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-race:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests with race detector
+        run: go test -race -count=1 -timeout=10m ./...
+      - name: Go vet
+        run: go vet ./...
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path go.mod -Pattern 'modernc.org/sqlite v1.60.1')) { throw 'SQLite driver version mismatch' }
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests
+        run: go test -count=1 -timeout=10m ./...

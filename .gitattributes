@@ -2,3 +2,6 @@
 *.pdf binary
 *.sh text eol=lf
 *.yml text eol=lf
+# Keep Go module manifests identical on Windows and Unix for reproducible tidy checks.
+go.mod text eol=lf
+go.sum text eol=lf
