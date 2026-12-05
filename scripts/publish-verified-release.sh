@@ -20,18 +20,18 @@ else
   test "$(git rev-parse HEAD)" = "$sha"
 fi
 if existing=$(gh release view "$tag" --json isDraft,tagName,targetCommitish,assets); then
-  jq -e --arg tag "$tag" '.isDraft and .tagName == $tag' <<< "$existing"
-  # Only recover a draft whose target is the exact build commit or whose tag was verified.
-  if ! git show-ref --verify --quiet "refs/tags/$tag"; then
-    jq -e --arg sha "$sha" '.targetCommitish == $sha' <<< "$existing"
-  fi
-  # Refuse unexpected leftover assets instead of silently publishing stale files.
+  jq -e --arg tag "$tag" '.tagName == $tag' <<< "$existing"
+  # A published release may be repaired only when the immutable tag still points
+  # at the exact source commit used for the replacement binaries.
+  git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+  test "$(git rev-parse "$tag^{commit}")" = "$sha"
   while IFS= read -r name; do
-    [[ "$name" != */* && -f "$assets/$name" ]] || { echo "Unexpected draft asset: $name"; exit 1; }
+    [[ "$name" != */* && -f "$assets/$name" ]] || { echo "Unexpected release asset: $name"; exit 1; }
   done < <(jq -r '.assets[].name' <<< "$existing")
   gh release upload "$tag" "$assets"/* --clobber
   gh release edit "$tag" --title "$title" --notes-file "$notes"
 else
+  test "$(git rev-parse HEAD)" = "$sha"
   gh release create "$tag" --target "$sha" --draft --title "$title" --notes-file "$notes" "$assets"/*
 fi
 gh release edit "$tag" --draft=false --latest

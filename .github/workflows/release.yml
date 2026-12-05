@@ -62,7 +62,13 @@ jobs:
           if ($env:RELEASE_PUBLISH -eq 'true') {
             $tag = 'v' + $version
             git rev-parse --verify --quiet ($tag + '^{}') > $null
-            if ($LASTEXITCODE -ne 0) { git tag $tag }
+            if ($LASTEXITCODE -ne 0) {
+              git tag $tag
+            } else {
+              # Rebuild from the immutable tag when repairing assets for an existing release.
+              git checkout --detach $tag
+              if ($LASTEXITCODE -ne 0) { throw ('Cannot checkout release tag ' + $tag) }
+            }
             ./scripts/build-release.ps1
           } else {
             ./scripts/build-release.ps1 -SkipTagCheck
@@ -90,10 +96,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          COMPRESSION_LEVEL: ${{ inputs.compression_level }}
+          COMPRESSION_LEVEL: ${{ inputs.compression_level || '9' }}
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
           ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel ([int]$env:COMPRESSION_LEVEL)
+          $fullZip = (Get-Item "build/release/CommBox-$version-Windows-x64.zip").Length
+          $full7z = (Get-Item "build/release/CommBox-$version-Windows-x64.7z").Length
+          $guiZip = (Get-Item "build/release/CommBox-$version-Windows-x64-GUI.zip").Length
+          $gui7z = (Get-Item "build/release/CommBox-$version-Windows-x64-GUI.7z").Length
+          if ($full7z -ge $fullZip) { throw 'Full 7z compression did not reduce archive size; refusing release' }
+          if ($gui7z -ge $guiZip) { throw 'GUI 7z compression did not reduce archive size; refusing release' }
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
         run: bash scripts/build-unix.sh
@@ -205,6 +217,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -240,4 +254,6 @@ jobs:
           # 标题取发布说明第一行:"# CommBox v0.11.3 — 软件内更新" → "CommBox v0.11.3 · 软件内更新"
           title=$(head -n 1 "docs/releases/release-$tag.md" | sed 's/^# *//; s/ — / · /')
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
-          bash scripts/publish-verified-release.sh "$tag" "$GITHUB_SHA" "$title" build/release-notes.md build/release
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          tag_sha=$(git rev-parse "$tag^{commit}")
+          bash scripts/publish-verified-release.sh "$tag" "$tag_sha" "$title" build/release-notes.md build/release
