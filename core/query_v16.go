@@ -2,11 +2,9 @@ package core
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 )
 
@@ -26,24 +24,25 @@ type EventFilter struct {
 }
 
 type EventRecord struct {
-	VolumeID  string
-	ID        int64
-	SessionUID string
-	Protocol  string
-	Target    string
-	RequestID string
-	Direction string
-	Status    string
-	CreatedAt int64
-	RTTUS     *int64
-	PayloadLen int
-	Summary   string
-	MetaJSON  string
-}
-
-func (u *UnifiedDB) VolumeID() string {
-	sum := sha256.Sum256([]byte(filepath.Clean(u.path)))
-	return fmt.Sprintf("%x", sum[:16])
+	VolumeID     string
+	ID           int64
+	EventUID     string
+	SessionUID   string
+	Protocol     string
+	Target       string
+	RequestID    string
+	Direction    string
+	EventType    string
+	Status       string
+	Transport    string
+	ConnectionID string
+	Endpoint     string
+	Leg          string
+	CreatedAt    int64
+	RTTUS        *int64
+	PayloadLen   int
+	Summary      string
+	MetaJSON     string
 }
 
 func normalizeEventLimit(limit int) int {
@@ -58,10 +57,14 @@ func scanEventRows(rows *sql.Rows, volumeID string) ([]EventRecord, error) {
 	for rows.Next() {
 		var e EventRecord
 		var rtt sql.NullInt64
+		var requestID sql.NullString
 		e.VolumeID = volumeID
-		if err := rows.Scan(&e.ID, &e.SessionUID, &e.Protocol, &e.Target, &e.RequestID, &e.Direction, &e.Status, &e.CreatedAt, &rtt, &e.PayloadLen, &e.Summary, &e.MetaJSON); err != nil {
+		if err := rows.Scan(&e.ID, &e.EventUID, &e.SessionUID, &e.Protocol, &e.Target,
+			&requestID, &e.Direction, &e.EventType, &e.Status, &e.Transport, &e.ConnectionID,
+			&e.Endpoint, &e.Leg, &e.CreatedAt, &rtt, &e.PayloadLen, &e.Summary, &e.MetaJSON); err != nil {
 			return nil, err
 		}
+		if requestID.Valid { e.RequestID = requestID.String }
 		if rtt.Valid { value := rtt.Int64; e.RTTUS = &value }
 		out = append(out, e)
 	}
@@ -91,7 +94,7 @@ func (u *UnifiedDB) QueryEventsCursor(ctx context.Context, filter EventFilter) (
 		return nil, nil, errors.New("事件开始时间不能晚于结束时间")
 	}
 	query := strings.Builder{}
-	query.WriteString("SELECT e.id,s.session_uid,s.protocol,s.target,e.request_id,e.direction,e.status,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events e JOIN sessions s ON s.id=e.session_id WHERE 1=1")
+	query.WriteString("SELECT e.id,e.event_uid,s.session_uid,s.protocol,s.target,e.request_id,e.direction,e.event_type,e.status,e.transport,e.connection_id,e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events e JOIN sessions s ON s.id=e.session_id WHERE 1=1")
 	args := make([]any, 0, 8)
 	if filter.SessionUID != "" { query.WriteString(" AND s.session_uid=?"); args=append(args,filter.SessionUID) }
 	if filter.Direction != "" { query.WriteString(" AND e.direction=?"); args=append(args,filter.Direction) }
@@ -144,7 +147,7 @@ func (u *UnifiedDB) SearchEventsFTS(ctx context.Context, query, sessionUID strin
 	limit=normalizeEventLimit(limit)
 	var records []EventRecord
 	err:=u.WithRead(ctx,func(tx *sql.Tx)error{
-		sqlText:="SELECT e.id,s.session_uid,s.protocol,s.target,e.request_id,e.direction,e.status,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events_fts f JOIN events e ON e.id=f.rowid JOIN sessions s ON s.id=e.session_id WHERE events_fts MATCH ?"
+		sqlText:="SELECT e.id,e.event_uid,s.session_uid,s.protocol,s.target,e.request_id,e.direction,e.event_type,e.status,e.transport,e.connection_id,e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events_fts f JOIN events e ON e.id=f.rowid JOIN sessions s ON s.id=e.session_id WHERE events_fts MATCH ?"
 		args:=[]any{query}
 		if sessionUID!="" {sqlText+=" AND s.session_uid=?";args=append(args,sessionUID)}
 		sqlText+=" ORDER BY e.id DESC LIMIT ?";args=append(args,limit)

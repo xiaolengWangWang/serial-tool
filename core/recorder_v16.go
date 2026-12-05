@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,22 +16,42 @@ import (
 // UnifiedEvent is an append-only v1.6 event. Timestamps are UTC Unix milliseconds;
 // RTT is an independently measured duration in microseconds (nil means unmeasured).
 type UnifiedEvent struct {
-	SessionUID string
-	Protocol   string
-	Target     string
-	ConfigJSON string
-	StartedAt  int64
-	RequestID  string
-	Direction  string
-	Status     string
-	CreatedAt  int64
-	RTTUS      *int64
-	Payload    []byte
-	Summary    string
-	MetaJSON   string
+	EventUID     string
+	SessionUID   string
+	Protocol     string
+	Target       string
+	ConfigJSON   string
+	StartedAt    int64
+	RequestID    string
+	Direction    string
+	EventType    string
+	Status       string
+	Transport    string
+	ConnectionID string
+	Endpoint     string
+	Leg          string
+	CreatedAt    int64
+	RTTUS        *int64
+	Payload      []byte
+	Summary      string
+	MetaJSON     string
+}
+
+func newUnifiedEventUID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("生成事件 UID 失败：%w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func defaultEventType(direction string) string {
+	if direction == "SYS" { return "SYSTEM" }
+	return "FRAME"
 }
 
 func (e UnifiedEvent) validate() error {
+	if strings.TrimSpace(e.EventUID) == "" { return errors.New("event_uid 不能为空") }
 	if strings.TrimSpace(e.SessionUID) == "" { return errors.New("session_uid 不能为空") }
 	switch e.Protocol {
 	case "modbus", "s7", "opcua", "serial", "tcp", "udp", "http":
@@ -39,7 +61,11 @@ func (e UnifiedEvent) validate() error {
 	case "TX", "RX", "SYS":
 	default: return fmt.Errorf("不支持的事件方向：%q", e.Direction)
 	}
-	if e.Status == "" { return errors.New("事件状态不能为空") }
+	switch e.EventType {
+	case "FRAME", "CONNECT", "DISCONNECT", "ERROR", "TIMEOUT", "HTTP_REQUEST", "HTTP_RESPONSE", "STATE", "SYSTEM":
+	default: return fmt.Errorf("不支持的事件类型：%q", e.EventType)
+	}
+	if e.Status == "" || len(e.Status) > 32 { return errors.New("事件状态长度必须为 1 至 32 字节") }
 	if e.RTTUS != nil && *e.RTTUS < 0 { return errors.New("rtt_us 不能为负数") }
 	if e.CreatedAt <= 0 || e.StartedAt <= 0 { return errors.New("事件时间和会话开始时间必须为 UTC Unix 毫秒正数") }
 	if e.ConfigJSON != "" && !json.Valid([]byte(e.ConfigJSON)) { return errors.New("config_json 不是有效 JSON") }
@@ -59,7 +85,18 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	seenUIDs := make(map[string]struct{}, len(batch))
 	for i := range batch {
+		if batch[i].EventUID == "" {
+			uid, err := newUnifiedEventUID()
+			if err != nil { return &BatchWriteError{Stage: "validate", Err: err} }
+			batch[i].EventUID = uid
+		}
+		if batch[i].EventType == "" { batch[i].EventType = defaultEventType(batch[i].Direction) }
+		if _, exists := seenUIDs[batch[i].EventUID]; exists {
+			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("批次内 event_uid 重复：%s", batch[i].EventUID)}
+		}
+		seenUIDs[batch[i].EventUID] = struct{}{}
 		if err := batch[i].validate(); err != nil {
 			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("第 %d 条事件无效：%w", i+1, err)}
 		}
@@ -74,12 +111,19 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		return &BatchWriteError{Stage: "begin", Err: err}
 	}
 	defer tx.Rollback()
+	var volumeState string
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&volumeState); err != nil {
+		return &BatchWriteError{Stage: "validate", Err: err}
+	}
+	if volumeState != "ACTIVE" {
+		return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("分卷已封存，拒绝写入：%s", volumeState)}
+	}
 
 	sessionIDs := make(map[string]int64)
 	sessionMetadata := make(map[string]UnifiedEvent)
 	for _, event := range batch {
 		if prior, ok := sessionMetadata[event.SessionUID]; ok {
-			if prior.Protocol != event.Protocol || prior.Target != event.Target || prior.StartedAt != event.StartedAt {
+			if prior.Protocol != event.Protocol || prior.Transport != event.Transport || prior.Target != event.Target || prior.StartedAt != event.StartedAt {
 				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("同一 session_uid %s 携带了不一致的会话元数据", event.SessionUID)}
 			}
 		} else {
@@ -93,18 +137,18 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 				config = "{}"
 			}
 			_, err = tx.ExecContext(ctx,
-				"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
-				event.SessionUID, event.Protocol, event.Target, config, event.StartedAt)
+				"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+				event.SessionUID, event.Protocol, event.Transport, event.Target, config, event.StartedAt)
 			if err != nil {
 				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
 			}
-			var existingProtocol, existingTarget string
+			var existingProtocol, existingTransport, existingTarget string
 			var existingStartedAt int64
-			if err = tx.QueryRowContext(ctx, "SELECT id, protocol, target, started_at FROM sessions WHERE session_uid = ?", event.SessionUID).
-				Scan(&sessionID, &existingProtocol, &existingTarget, &existingStartedAt); err != nil {
+			if err = tx.QueryRowContext(ctx, "SELECT id, protocol, transport, target, started_at FROM sessions WHERE session_uid = ?", event.SessionUID).
+				Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingStartedAt); err != nil {
 				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
 			}
-			if existingProtocol != event.Protocol || existingTarget != event.Target || existingStartedAt != event.StartedAt {
+			if existingProtocol != event.Protocol || existingTransport != event.Transport || existingTarget != event.Target || existingStartedAt != event.StartedAt {
 				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
 			}
 			sessionIDs[event.SessionUID] = sessionID
@@ -119,8 +163,10 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 			rtt = *event.RTTUS
 		}
 		result, execErr := tx.ExecContext(ctx,
-			"INSERT INTO events(session_id, request_id, direction, status, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,?,?,?,?,?,?,?)",
-			sessionID, event.RequestID, event.Direction, event.Status, event.CreatedAt, rtt, len(event.Payload), event.Summary, meta)
+			"INSERT INTO events(event_uid, session_id, request_id, direction, event_type, status, transport, connection_id, endpoint, leg, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?)",
+			event.EventUID, sessionID, event.RequestID, event.Direction, event.EventType, event.Status,
+			event.Transport, event.ConnectionID, event.Endpoint, event.Leg, event.CreatedAt, rtt,
+			len(event.Payload), event.Summary, meta)
 		if execErr != nil {
 			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件 %s 失败：%w", event.SessionUID, execErr)}
 		}
@@ -184,6 +230,16 @@ func (r *UnifiedRecorder) Enqueue(event UnifiedEvent) EnqueueResult {
 	if r.closed || r.fatalErr != nil { r.rejectedClose.Add(1); return EnqueueClosed }
 	// Enqueue transfers ownership to the recorder. Callers may immediately reuse
 	// their receive buffer, so the queued payload must be an immutable copy.
+	if event.EventUID == "" {
+		uid, err := newUnifiedEventUID()
+		if err != nil {
+			r.fatalErr = err
+			r.rejectedClose.Add(1)
+			return EnqueueClosed
+		}
+		event.EventUID = uid
+	}
+	if event.EventType == "" { event.EventType = defaultEventType(event.Direction) }
 	event.Payload = append([]byte(nil), event.Payload...)
 	if event.RTTUS != nil {
 		value := *event.RTTUS

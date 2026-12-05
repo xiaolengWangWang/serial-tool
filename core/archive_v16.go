@@ -20,13 +20,16 @@ import (
 const DefaultArchiveRestoreLimit int64 = 1 << 30
 
 type ArchiveManifest struct {
-	FormatVersion int    `json:"format_version"`
-	Compression   string `json:"compression"`
-	SourceSHA256  string `json:"source_sha256"`
-	ArchiveSHA256 string `json:"archive_sha256"`
-	SourceBytes   int64  `json:"source_bytes"`
-	CreatedAt     int64  `json:"created_at"`
-	SchemaVersion int    `json:"schema_version"`
+	FormatVersion  int    `json:"format_version"`
+	Compression    string `json:"compression"`
+	StoreUID       string `json:"store_uid"`
+	VolumeID       string `json:"volume_id"`
+	VolumeSequence int64  `json:"volume_sequence"`
+	SourceSHA256   string `json:"source_sha256"`
+	ArchiveSHA256  string `json:"archive_sha256"`
+	SourceBytes    int64  `json:"source_bytes"`
+	CreatedAt      int64  `json:"created_at"`
+	SchemaVersion  int    `json:"schema_version"`
 }
 
 func hashFile(path string) (string,int64,error) {
@@ -67,7 +70,10 @@ func ArchiveSQLiteVolume(ctx context.Context,sourcePath,archivePath string)(Arch
 	if err!=nil{return ArchiveManifest{},fmt.Errorf("打开归档源失败：%w",err)}
 	kind,version,err:=recorder.DetectSchema(ctx,db)
 	if err!=nil{return ArchiveManifest{},err}
-	if kind!=recorder.SchemaUnified||version!=UnifiedSchemaVersion{return ArchiveManifest{},fmt.Errorf("归档源不是受支持的 v1.6 数据库：%s v%d",kind,version)}
+	if kind!=recorder.SchemaUnified||version!=UnifiedSchemaVersion{return ArchiveManifest{},fmt.Errorf("归档源不是受支持的 v1.6 事件数据库：%s v%d",kind,version)}
+	volume, err := recorder.ReadVolumeMetadata(ctx, db)
+	if err != nil { return ArchiveManifest{}, err }
+	if volume.State != "SEALED" { return ArchiveManifest{}, fmt.Errorf("只能归档已封存分卷，当前状态：%s", volume.State) }
 	var busy,logFrames,checkpointed int
 	if err:=db.QueryRowContext(ctx,"PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy,&logFrames,&checkpointed);err!=nil{return ArchiveManifest{},fmt.Errorf("WAL checkpoint 失败：%w",err)}
 	if busy!=0||(logFrames>=0&&checkpointed<logFrames){return ArchiveManifest{},fmt.Errorf("WAL checkpoint 未完成：busy=%d log=%d checkpointed=%d",busy,logFrames,checkpointed)}
@@ -100,7 +106,12 @@ func ArchiveSQLiteVolume(ctx context.Context,sourcePath,archivePath string)(Arch
 	if verifyErr!=nil{return ArchiveManifest{},verifyErr};if closeGzipErr!=nil{return ArchiveManifest{},closeGzipErr};if closeFileErr!=nil{return ArchiveManifest{},closeFileErr}
 	if verifySize!=size||hex.EncodeToString(verifyHash.Sum(nil))!=sourceSHA{return ArchiveManifest{},errors.New("gzip 解压校验与源数据库不一致")}
 
-	manifest:=ArchiveManifest{FormatVersion:1,Compression:"gzip",SourceSHA256:sourceSHA,ArchiveSHA256:archiveSHA,SourceBytes:size,CreatedAt:time.Now().UTC().UnixMilli(),SchemaVersion:version}
+	manifest:=ArchiveManifest{
+		FormatVersion: 2, Compression: "gzip", StoreUID: volume.StoreUID,
+		VolumeID: volume.VolumeID, VolumeSequence: volume.Sequence,
+		SourceSHA256: sourceSHA, ArchiveSHA256: archiveSHA, SourceBytes: size,
+		CreatedAt: time.Now().UTC().UnixMilli(), SchemaVersion: version,
+	}
 	manifestBytes,err:=json.MarshalIndent(manifest,"","  ");if err!=nil{return ArchiveManifest{},err}
 	manifestTemp,err:=os.CreateTemp(filepath.Dir(archive),".sqlite-manifest-*.tmp");if err!=nil{return ArchiveManifest{},err}
 	manifestTempPath:=manifestTemp.Name();defer os.Remove(manifestTempPath)
@@ -126,7 +137,10 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	manifestBytes,err:=os.ReadFile(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
 	var manifest ArchiveManifest
 	if err:=json.Unmarshal(manifestBytes,&manifest);err!=nil{return ArchiveManifest{},err}
-	if manifest.FormatVersion!=1||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion{return ArchiveManifest{},errors.New("不支持的归档清单版本或压缩格式")}
+	if manifest.FormatVersion!=2||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion||
+		manifest.StoreUID==""||manifest.VolumeID==""||manifest.VolumeSequence<1 {
+		return ArchiveManifest{},errors.New("不支持的归档清单版本、分卷身份或压缩格式")
+	}
 	archiveSHA,_,err:=hashFile(archive);if err!=nil{return ArchiveManifest{},err}
 	if archiveSHA!=manifest.ArchiveSHA256{return ArchiveManifest{},errors.New("归档文件 SHA-256 校验失败")}
 	if err:=os.MkdirAll(filepath.Dir(target),0o755);err!=nil{return ArchiveManifest{},err}
@@ -153,6 +167,12 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	kind,version,err:=recorder.DetectSchema(ctx,check)
 	if err!=nil{check.Close();return ArchiveManifest{},err}
 	if kind!=recorder.SchemaUnified||version!=manifest.SchemaVersion{check.Close();return ArchiveManifest{},errors.New("恢复数据库 schema 与归档清单不一致")}
+	volume,err:=recorder.ReadVolumeMetadata(ctx,check)
+	if err!=nil{check.Close();return ArchiveManifest{},err}
+	if volume.StoreUID!=manifest.StoreUID||volume.VolumeID!=manifest.VolumeID||volume.Sequence!=manifest.VolumeSequence||volume.State!="SEALED" {
+		check.Close()
+		return ArchiveManifest{},errors.New("恢复数据库分卷身份与归档清单不一致")
+	}
 	if err:=check.Close();err!=nil{return ArchiveManifest{},err}
 	if err:=os.Chmod(tempPath,0o600);err!=nil{return ArchiveManifest{},err}
 	if err:=os.Rename(tempPath,target);err!=nil{return ArchiveManifest{},err}

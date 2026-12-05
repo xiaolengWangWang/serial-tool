@@ -27,21 +27,28 @@ const ProfileDesktop DBProfile = "desktop"
 var ErrUnsupportedDatabaseSchema = recorder.ErrUnsupportedSchema
 
 type UnifiedDB struct {
-	mu      sync.RWMutex
-	writer  *sql.DB
-	readers *sql.DB
-	path    string
-	profile DBProfile
-	closed  bool
+	mu        sync.RWMutex
+	writer    *sql.DB
+	readers   *sql.DB
+	path      string
+	profile   DBProfile
+	storeUID  string
+	volumeID  string
+	volumeSeq int64
+	closed    bool
 }
 
 func init() {
 	sqlite.StrictPragmas(true)
 }
 
-// OpenUnifiedDB opens only an empty or explicitly versioned unified v1.6 database.
- // Previous SQLite layouts are rejected read-only and are never migrated.
+// OpenUnifiedDB opens a new-format v1.6 event volume. Previous database formats
+// are rejected without migration or modification.
 func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
+	return OpenUnifiedDBWithIdentity(ctx, path, recorder.VolumeIdentity{})
+}
+
+func OpenUnifiedDBWithIdentity(ctx context.Context, path string, identity recorder.VolumeIdentity) (*UnifiedDB, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -102,11 +109,17 @@ func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
 		return nil, errors.New("SQLite 外键约束未启用")
 	}
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 30*time.Second)
-	err = ensureUnifiedSchema(schemaCtx, writer)
+	err = recorder.MigrateWithIdentity(schemaCtx, writer, identity)
 	schemaCancel()
 	if err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("初始化 SQLite v1.6 schema 失败：%w", err)
+	}
+
+	meta, err := recorder.ReadVolumeMetadata(ctx, writer)
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
 	}
 
 	readers, err := sql.Open("sqlite", unifiedSQLiteURI(abs, "ro", false))
@@ -136,7 +149,10 @@ func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
 		}
 		return nil, errors.New("SQLite 只读连接池未启用 query_only")
 	}
-	return &UnifiedDB{writer: writer, readers: readers, path: abs, profile: ProfileDesktop}, nil
+	return &UnifiedDB{
+		writer: writer, readers: readers, path: abs, profile: ProfileDesktop,
+		storeUID: meta.StoreUID, volumeID: meta.VolumeID, volumeSeq: meta.Sequence,
+	}, nil
 }
 
 func unifiedSQLiteURI(path, mode string, writer bool) string {
@@ -181,7 +197,7 @@ func rejectUnsupportedDatabase(ctx context.Context, path string) error {
 			return fmt.Errorf("%w: found %d, supported %d", recorder.ErrFutureSchema, version, UnifiedSchemaVersion)
 		}
 		if version != UnifiedSchemaVersion {
-			return fmt.Errorf("unsupported SQLite schema version: found %d, supported %d", version, UnifiedSchemaVersion)
+			return fmt.Errorf("%w: found schema %d, required schema %d", recorder.ErrUnsupportedSchema, version, UnifiedSchemaVersion)
 		}
 		return nil
 	case recorder.SchemaIncomplete:
@@ -221,6 +237,7 @@ func ensureUnifiedSchema(ctx context.Context, db *sql.DB) error {
 type UnifiedSession struct {
 	UID        string
 	Protocol   string
+	Transport  string
 	Target     string
 	ConfigJSON string
 	StartedAt  int64
@@ -245,18 +262,21 @@ func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) e
 	tx, err := u.writer.BeginTx(ctx, nil)
 	if err != nil { return err }
 	defer tx.Rollback()
+	var volumeState string
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&volumeState); err != nil { return err }
+	if volumeState != "ACTIVE" { return fmt.Errorf("分卷已封存，不能创建新会话：%s", volumeState) }
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
-		session.UID, session.Protocol, session.Target, session.ConfigJSON, session.StartedAt); err != nil {
+		"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+		session.UID, session.Protocol, session.Transport, session.Target, session.ConfigJSON, session.StartedAt); err != nil {
 		return fmt.Errorf("创建会话 %s 失败：%w", session.UID, err)
 	}
-	var protocol, target string
+	var protocol, transport, target string
 	var startedAt int64
-	if err := tx.QueryRowContext(ctx, "SELECT protocol, target, started_at FROM sessions WHERE session_uid=?", session.UID).
-		Scan(&protocol, &target, &startedAt); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT protocol, transport, target, started_at FROM sessions WHERE session_uid=?", session.UID).
+		Scan(&protocol, &transport, &target, &startedAt); err != nil {
 		return err
 	}
-	if protocol != session.Protocol || target != session.Target || startedAt != session.StartedAt {
+	if protocol != session.Protocol || transport != session.Transport || target != session.Target || startedAt != session.StartedAt {
 		return fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", session.UID)
 	}
 	return tx.Commit()
@@ -272,7 +292,7 @@ func (u *UnifiedDB) EndSession(ctx context.Context, sessionUID string, endedAt i
 	defer u.mu.RUnlock()
 	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
 	result, err := u.writer.ExecContext(ctx,
-		"UPDATE sessions SET ended_at=CASE WHEN ended_at IS NULL OR ended_at<? THEN ? ELSE ended_at END WHERE session_uid=?",
+		"UPDATE sessions SET ended_at=CASE WHEN ended_at IS NULL OR ended_at<? THEN ? ELSE ended_at END, state='CLOSED' WHERE session_uid=?",
 		endedAt, endedAt, sessionUID)
 	if err != nil { return err }
 	affected, err := result.RowsAffected()
@@ -332,6 +352,38 @@ func protocolDisplayMode(protocol string) string {
 
 func (u *UnifiedDB) Path() string { return u.path }
 func (u *UnifiedDB) Profile() DBProfile { return u.profile }
+func (u *UnifiedDB) VolumeID() string { return u.volumeID }
+func (u *UnifiedDB) StoreUID() string { return u.storeUID }
+func (u *UnifiedDB) VolumeSequence() int64 { return u.volumeSeq }
+
+func (u *UnifiedDB) VolumeMetadata(ctx context.Context) (recorder.VolumeMetadata, error) {
+	if ctx == nil { ctx = context.Background() }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.readers == nil { return recorder.VolumeMetadata{}, errors.New("SQLite 数据库已关闭") }
+	return recorder.ReadVolumeMetadata(ctx, u.readers)
+}
+
+// Seal prevents further event/session creation after the recorder has drained.
+// It is idempotent for an already sealed volume.
+func (u *UnifiedDB) Seal(ctx context.Context, sealedAt int64) error {
+	if ctx == nil { ctx = context.Background() }
+	if sealedAt <= 0 { sealedAt = time.Now().UTC().UnixMilli() }
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	result, err := u.writer.ExecContext(ctx,
+		"UPDATE volume_meta SET state='SEALED', sealed_at=COALESCE(sealed_at, ?) WHERE singleton=1 AND state='ACTIVE'",
+		sealedAt)
+	if err != nil { return fmt.Errorf("封存 SQLite 分卷失败：%w", err) }
+	affected, err := result.RowsAffected()
+	if err != nil { return err }
+	if affected > 0 { return nil }
+	var state string
+	if err := u.writer.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&state); err != nil { return err }
+	if state == "SEALED" { return nil }
+	return fmt.Errorf("不能封存当前状态为 %s 的分卷", state)
+}
 
 func (u *UnifiedDB) SchemaVersion(ctx context.Context) (int, error) {
 	if ctx == nil {

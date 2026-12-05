@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestArchiveAndRestoreSQLiteVolumeVerified(t *testing.T) {
@@ -14,6 +15,7 @@ func TestArchiveAndRestoreSQLiteVolumeVerified(t *testing.T) {
 	db:=openTestUnifiedDB(t,source)
 	event:=sampleUnifiedEvent(31);event.RequestID="archive-test";event.Payload=[]byte{0,1,2,0xff}
 	if err:=db.InsertEventsBatch(context.Background(),[]UnifiedEvent{event});err!=nil{t.Fatal(err)}
+	if err:=db.Seal(context.Background(), time.Now().UTC().UnixMilli());err!=nil{t.Fatal(err)}
 	if err:=db.Close();err!=nil{t.Fatal(err)}
 	archive:=filepath.Join(dir,"archives","volume-001.sqlite3.gz")
 	manifest,err:=ArchiveSQLiteVolume(context.Background(),source,archive)
@@ -36,6 +38,7 @@ func TestRestoreRejectsCorruptedArchiveAndOversizedPayload(t *testing.T) {
 	dir:=t.TempDir()
 	source:=filepath.Join(dir,"source.sqlite3")
 	db:=openTestUnifiedDB(t,source)
+	if err:=db.Seal(context.Background(), time.Now().UTC().UnixMilli());err!=nil{t.Fatal(err)}
 	if err:=db.Close();err!=nil{t.Fatal(err)}
 	archive:=filepath.Join(dir,"volume.sqlite3.gz")
 	if _,err:=ArchiveSQLiteVolume(context.Background(),source,archive);err!=nil{t.Fatal(err)}
