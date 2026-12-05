@@ -50,50 +50,97 @@ func (e UnifiedEvent) validate() error {
 // InsertEventsBatch commits session metadata, hot event rows and cold BLOB rows
 // in one transaction. It returns only after Commit succeeds.
 func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent) error {
-	if len(batch) == 0 { return nil }
-	if len(batch) > 100 { return fmt.Errorf("单批最多 100 条事件，实际 %d 条", len(batch)) }
-	if ctx == nil { ctx = context.Background() }
+	if len(batch) == 0 {
+		return nil
+	}
+	if len(batch) > 100 {
+		return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("单批最多 100 条事件，实际 %d 条", len(batch))}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for i := range batch {
-		if err := batch[i].validate(); err != nil { return fmt.Errorf("第 %d 条事件无效：%w", i+1, err) }
+		if err := batch[i].validate(); err != nil {
+			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("第 %d 条事件无效：%w", i+1, err)}
+		}
 	}
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	if u.closed || u.writer == nil {
+		return errors.New("SQLite 数据库已关闭")
+	}
 	tx, err := u.writer.BeginTx(ctx, nil)
-	if err != nil { return err }
+	if err != nil {
+		return &BatchWriteError{Stage: "begin", Err: err}
+	}
 	defer tx.Rollback()
+
 	sessionIDs := make(map[string]int64)
+	sessionMetadata := make(map[string]UnifiedEvent)
 	for _, event := range batch {
+		if prior, ok := sessionMetadata[event.SessionUID]; ok {
+			if prior.Protocol != event.Protocol || prior.Target != event.Target || prior.StartedAt != event.StartedAt {
+				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("同一 session_uid %s 携带了不一致的会话元数据", event.SessionUID)}
+			}
+		} else {
+			sessionMetadata[event.SessionUID] = event
+		}
+
 		sessionID, ok := sessionIDs[event.SessionUID]
 		if !ok {
 			config := event.ConfigJSON
-			if config == "" { config = "{}" }
+			if config == "" {
+				config = "{}"
+			}
 			_, err = tx.ExecContext(ctx,
 				"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
 				event.SessionUID, event.Protocol, event.Target, config, event.StartedAt)
-			if err != nil { return fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err) }
-			if err = tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE session_uid = ?", event.SessionUID).Scan(&sessionID); err != nil {
-				return fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)
+			if err != nil {
+				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
+			}
+			var existingProtocol, existingTarget string
+			var existingStartedAt int64
+			if err = tx.QueryRowContext(ctx, "SELECT id, protocol, target, started_at FROM sessions WHERE session_uid = ?", event.SessionUID).
+				Scan(&sessionID, &existingProtocol, &existingTarget, &existingStartedAt); err != nil {
+				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
+			}
+			if existingProtocol != event.Protocol || existingTarget != event.Target || existingStartedAt != event.StartedAt {
+				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
 			}
 			sessionIDs[event.SessionUID] = sessionID
 		}
+
 		meta := event.MetaJSON
-		if meta == "" { meta = "{}" }
+		if meta == "" {
+			meta = "{}"
+		}
 		var rtt any
-		if event.RTTUS != nil { rtt = *event.RTTUS }
+		if event.RTTUS != nil {
+			rtt = *event.RTTUS
+		}
 		result, execErr := tx.ExecContext(ctx,
 			"INSERT INTO events(session_id, request_id, direction, status, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,?,?,?,?,?,?,?)",
 			sessionID, event.RequestID, event.Direction, event.Status, event.CreatedAt, rtt, len(event.Payload), event.Summary, meta)
-		if execErr != nil { return fmt.Errorf("写入事件 %s 失败：%w", event.SessionUID, execErr) }
+		if execErr != nil {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件 %s 失败：%w", event.SessionUID, execErr)}
+		}
 		eventID, execErr := result.LastInsertId()
-		if execErr != nil { return execErr }
+		if execErr != nil {
+			return &BatchWriteError{Stage: "write", Err: execErr}
+		}
 		payload := event.Payload
-		if payload == nil { payload = []byte{} }
+		if payload == nil {
+			payload = []byte{}
+		}
 		if _, execErr = tx.ExecContext(ctx, "INSERT INTO event_payloads(event_id, raw_bytes) VALUES(?,?)", eventID, payload); execErr != nil {
-			return fmt.Errorf("写入事件载荷 %d 失败：%w", eventID, execErr)
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件载荷 %d 失败：%w", eventID, execErr)}
 		}
 	}
-	if err := tx.Commit(); err != nil { return fmt.Errorf("提交 SQLite 事件批次失败：%w", err) }
+	if err := tx.Commit(); err != nil {
+		// The caller must not blindly replay this batch: SQLite may have committed
+		// before the connection reported an error.
+		return &BatchWriteError{Stage: "commit", Err: fmt.Errorf("提交 SQLite 事件批次失败：%w", err)}
+	}
 	return nil
 }
 
