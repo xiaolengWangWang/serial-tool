@@ -52,4 +52,6 @@
 - 阶段 2 测试已新增：空库建表、只读池、旧库目标保护、带/不带扩展列的历史库导入、载荷校验、FTS、幂等和源文件变更保护；CI 通过前不标记验收完成。
 - 阶段 3：新增 `UnifiedEvent`、`InsertEventsBatch` 与 `UnifiedRecorder`；队列 4096、批量 100、150ms 刷新、接收/拒收/提交计数、关闭排空与失败批次留存。新增批事务、冷热分离、RTT 微秒精度、队列容量、并发关闭等测试；Linux Race 与 Windows 测试已通过。
 - 阶段 3 尚未接入 Engine 的生产收发路径；现有 `Store.Record` 和虚拟串口记录仍使用旧表，必须在下一阶段完成统一存储切换与 UI 历史查询兼容后，才算端到端完成。
-- 阶段 4–7 尚未实施。
+- 阶段 4：新增 `QueryEventsCursor`、`GetEventPayload`、`SearchEventsFTS`；列表查询仅读热表、载荷按分卷与事件 ID 单独读取、游标校验分卷归属、FTS 参数绑定及 500 条硬上限。Linux Race 与 Windows 全量测试已通过。
+- 阶段 4 尚未完成多卷管理器、跨卷汇总和 UI 历史记录页面切换；现有 Engine 生产收发路径仍需切换到 v1.6 Recorder。
+- 阶段 5–7 尚未实施。
