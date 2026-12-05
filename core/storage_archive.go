@@ -345,8 +345,7 @@ func archiveVolumeFile(path string) error {
 		return fmt.Errorf("归档 SHA-256 与源数据库不一致")
 	}
 	sum := hex.EncodeToString(hash.Sum(nil))
-	if err := os.WriteFile(checksumPath+".tmp", []byte(sum+"  "+filepath.Base(archive)+"
-"), 0o600); err != nil {
+	if err := os.WriteFile(checksumPath+".tmp", []byte(sum+"  "+filepath.Base(archive)+string([]byte{10})), 0o600); err != nil {
 		_ = os.Remove(temp)
 		return err
 	}
