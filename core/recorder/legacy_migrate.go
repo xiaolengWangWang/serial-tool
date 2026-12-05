@@ -123,6 +123,7 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 	targetDBOpen := true
 	defer func() {
 		if targetDBOpen {
+			_ = targetDB.Close()
 		}
 	}()
 	if err := Migrate(ctx, targetDB); err != nil {
