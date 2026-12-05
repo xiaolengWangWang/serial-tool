@@ -136,14 +136,6 @@ try {
     } finally { $target.Dispose(); $targetFile.Dispose() }
 } finally { $archive.Dispose() }
 
-# @archive 将 ZIP 内的文件直接转封装为 7z，无需解压到磁盘。
-& $tar -c --format 7zip --options ("7zip:compression=lzma2,7zip:compression-level=$CompressionLevel") -f $full7z ('@' + $source)
-if ($LASTEXITCODE -ne 0) { throw 'Full 7z compression failed' }
-Test-SevenZip -Path $full7z -ExpectedHashes $fullHashes
-& $tar -c --format 7zip --options ("7zip:compression=lzma2,7zip:compression-level=$CompressionLevel") -f $gui7z ('@' + $guiZip)
-if ($LASTEXITCODE -ne 0) { throw 'GUI 7z compression failed' }
-Test-SevenZip -Path $gui7z -ExpectedHashes $guiHashes
-
 $packedGui = [IO.Compression.ZipFile]::OpenRead($guiZip)
 try {
     if ($packedGui.Entries.Count -ne $guiHashes.Count) { throw 'GUI ZIP entry count mismatch' }
@@ -153,6 +145,42 @@ try {
         if ($hash -ne $guiHashes[$entry.FullName]) { throw ('GUI ZIP checksum mismatch: ' + $entry.FullName) }
     }
 } finally { $packedGui.Dispose() }
+
+# @archive 直接从 ZIP 转封装，不把文档解压到本地磁盘。
+# 默认使用历史发版已成功的等级 9；可选快速等级失败时回退。
+function New-VerifiedSevenZip {
+    param([string]$InputZip, [string]$Destination, [hashtable]$ExpectedHashes)
+    # PowerShell 7: explicitly handle native exit codes so fallback is not bypassed.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $levels = @($CompressionLevel)
+    if ($CompressionLevel -ne 9) { $levels += 9 }
+    foreach ($level in $levels) {
+        if (Test-Path -LiteralPath $Destination) {
+            Remove-Item -LiteralPath $Destination -Force
+        }
+        $options = '7zip:compression=lzma2,7zip:compression-level=' + $level
+        Write-Host ("7z: {0}; compression level {1}; tool {2}" -f $Destination, $level, $tar)
+        & $tar -c --format 7zip --options $options -f $Destination ('@' + $InputZip)
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -ne 0) {
+            Write-Warning ("7z compression failed (level {0}, exit code {1}): {2}" -f $level, $exitCode, $Destination)
+            continue
+        }
+        try {
+            Test-SevenZip -Path $Destination -ExpectedHashes $ExpectedHashes
+            return
+        } catch {
+            Write-Warning ("7z verification failed (level {0}): {1}" -f $level, $_.Exception.Message)
+        }
+    }
+    if (Test-Path -LiteralPath $Destination) {
+        Remove-Item -LiteralPath $Destination -Force
+    }
+    throw ("7z compression or integrity verification failed: " + $Destination)
+}
+
+New-VerifiedSevenZip -InputZip $source -Destination $full7z -ExpectedHashes $fullHashes
+New-VerifiedSevenZip -InputZip $guiZip -Destination $gui7z -ExpectedHashes $guiHashes
 
 foreach ($path in @($source, $full7z, $guiZip, $gui7z)) {
     [pscustomobject]@{

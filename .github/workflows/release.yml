@@ -11,12 +11,12 @@ on:
           - all
         default: windows
       compression_level:
-        description: Windows 7z compression level (5 faster, 9 smallest)
+        description: Windows 7z compression level (9 verified default; 5 retries with 9)
         type: choice
         options:
           - '5'
           - '9'
-        default: '5'
+        default: '9'
       publish:
         description: Publish a release after all platform builds and tests pass
         type: boolean
@@ -66,7 +66,20 @@ jobs:
           }
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
-          # 完整 7z 与只含主程序的 GUI.zip / GUI.7z,逐文件核对 SHA256
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: release-windows-full-zip
+          compression-level: 0
+          path: build/release/CommBox-*-Windows-x64.zip
+          if-no-files-found: error
+      - name: Build and verify remaining Windows packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          COMPRESSION_LEVEL: ${{ inputs.compression_level }}
+        run: |
+          $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
           ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel ([int]$env:COMPRESSION_LEVEL)
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
@@ -75,7 +88,9 @@ jobs:
         with:
           name: release-${{ matrix.platform }}
           compression-level: 0
-          path: build/release/*
+          path: |
+            build/release/*
+            !build/release/CommBox-*-Windows-x64.zip
           if-no-files-found: error
   race:
     runs-on: ubuntu-24.04
