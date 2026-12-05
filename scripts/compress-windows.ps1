@@ -4,7 +4,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$SourceArchive,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [ValidateRange(0,9)][int]$CompressionLevel = 9
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,10 +137,10 @@ try {
 } finally { $archive.Dispose() }
 
 # @archive 将 ZIP 内的文件直接转封装为 7z，无需解压到磁盘。
-& $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $full7z ('@' + $source)
+& $tar -c --format 7zip --options ("7zip:compression=lzma2,7zip:compression-level=$CompressionLevel") -f $full7z ('@' + $source)
 if ($LASTEXITCODE -ne 0) { throw 'Full 7z compression failed' }
 Test-SevenZip -Path $full7z -ExpectedHashes $fullHashes
-& $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $gui7z ('@' + $guiZip)
+& $tar -c --format 7zip --options ("7zip:compression=lzma2,7zip:compression-level=$CompressionLevel") -f $gui7z ('@' + $guiZip)
 if ($LASTEXITCODE -ne 0) { throw 'GUI 7z compression failed' }
 Test-SevenZip -Path $gui7z -ExpectedHashes $guiHashes
 
