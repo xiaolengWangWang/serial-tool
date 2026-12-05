@@ -175,3 +175,19 @@ func TestMigrateLegacyFileRefusesNonEmptyWAL(t *testing.T) {
 	}
 	_ = db.Close()
 }
+
+func TestSQLiteReadOnlyURIWindowsDrive(t *testing.T) {
+	got := sqliteReadOnlyURI(`C:\\data dir\\capture.sqlite3`)
+	want := "file:///C:/data%20dir/capture.sqlite3?mode=ro"
+	if got != want {
+		t.Fatalf("SQLite URI = %q, want %q", got, want)
+	}
+}
+
+func TestSQLiteReadOnlyURIUnixPath(t *testing.T) {
+	got := sqliteReadOnlyURI("/var/lib/commbox/capture.sqlite3")
+	want := "file:///var/lib/commbox/capture.sqlite3?mode=ro"
+	if got != want {
+		t.Fatalf("SQLite URI = %q, want %q", got, want)
+	}
+}
