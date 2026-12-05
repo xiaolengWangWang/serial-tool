@@ -72,7 +72,7 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 		}
 	}
 
-	sourceURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(sourceAbs), RawQuery: "mode=ro"}).String()
+	sourceURI := sqliteReadOnlyURI(sourceAbs)
 	sourceDB, err := sql.Open("sqlite", sourceURI)
 	if err != nil {
 		return report, err
@@ -448,6 +448,15 @@ func MigrateLegacyFile(ctx context.Context, sourcePath, targetPath, volumeID str
 	published = true
 	report.PublishedPath = targetAbs
 	return report, nil
+}
+
+func sqliteReadOnlyURI(path string) string {
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	// A drive letter must be part of the URI path, not the authority/host.
+	if len(normalized) >= 2 && normalized[1] == ':' {
+		normalized = "/" + normalized
+	}
+	return (&url.URL{Scheme: "file", Path: normalized, RawQuery: "mode=ro"}).String()
 }
 
 func legacyReceivedColumns(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
