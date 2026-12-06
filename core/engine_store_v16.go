@@ -413,7 +413,10 @@ func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent,
 	if _, err := f.Write(data); err != nil { _ = f.Close(); _ = os.Remove(tmp); return "", err }
 	if err := f.Sync(); err != nil { _ = f.Close(); _ = os.Remove(tmp); return "", err }
 	if err := f.Close(); err != nil { _ = os.Remove(tmp); return "", err }
-	if err := os.Rename(tmp, path); err != nil { _ = os.Remove(tmp); return "", err }
+	// Publish atomically without replacing an existing recovery record.
+	// Rename is not safe here: on Unix it replaces an existing destination.
+	if err := os.Link(tmp, path); err != nil { _ = os.Remove(tmp); return "", err }
+	if err := os.Remove(tmp); err != nil { return "", err }
 	return path, nil
 }
 
