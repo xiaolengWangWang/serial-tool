@@ -42,6 +42,16 @@ func (m *contextMutex) Lock() {
 	<-m.token
 }
 
+func (m *contextMutex) TryLock() bool {
+	m.init()
+	select {
+	case <-m.token:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *contextMutex) LockContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
