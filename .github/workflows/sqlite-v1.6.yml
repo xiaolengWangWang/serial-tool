@@ -45,6 +45,8 @@ jobs:
           go test -run '^$'
           -bench 'BenchmarkUnified(RecorderEnqueue|DBInsertEventsBatch|RecorderCommitThroughput)$'
           -benchtime=10s -count=5 ./core
+      - name: Benchmark process-local event UID generation
+        run: go test -run '^$' -bench '^BenchmarkUnifiedEventUID$' -benchtime=3s -count=3 ./core
       - name: Profile end-to-end Recorder CPU and allocations
         run: |
           GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkUnifiedRecorderCommitThroughput$' -benchtime=20s -cpu=4 -cpuprofile="$RUNNER_TEMP/recorder.cpu" -memprofile="$RUNNER_TEMP/recorder.mem" ./core
