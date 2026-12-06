@@ -701,3 +701,11 @@ func TestShouldAutoPromptNeedsPlatformAsset(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadRequiresSHA256(t *testing.T) {
+	for _, sum := range []string{"", "invalid"} {
+		if _, err := downloadAsset(context.Background(), UpdateInfo{SHA256: sum}, t.TempDir(), nil); err == nil {
+			t.Fatal("expected invalid checksum to be rejected")
+		}
+	}
+}

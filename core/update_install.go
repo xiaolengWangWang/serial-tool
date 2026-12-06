@@ -88,6 +88,12 @@ func installZip(pkg, dir string) (string, error) {
 	defer os.RemoveAll(stage)
 
 	var files []string // 相对 dir 的路径
+	const maxUncompressed = 512 << 20
+	var total uint64
+	seen := map[string]bool{}
+	if len(z.File) > 4096 {
+		return "", errors.New("安装包文件数量超出限制")
+	}
 	hasMain := false
 	for _, f := range z.File {
 		if strings.HasSuffix(f.Name, "/") {
@@ -97,6 +103,15 @@ func installZip(pkg, dir string) (string, error) {
 		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
 			return "", fmt.Errorf("安装包里的路径不安全: %s", f.Name)
 		}
+		if !f.Mode().IsRegular() || f.UncompressedSize64 > maxUncompressed-total {
+			return "", errors.New("安装包文件类型或解压大小不安全")
+		}
+		total += f.UncompressedSize64
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return "", errors.New("安装包包含重复文件")
+		}
+		seen[key] = true
 		rel := filepath.FromSlash(clean)
 		dst := filepath.Join(stage, rel)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -193,9 +208,10 @@ func extractZipFile(f *zip.File, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, r); err != nil {
+	n, err := io.Copy(w, io.LimitReader(r, int64(f.UncompressedSize64)+1))
+	if err != nil || uint64(n) != f.UncompressedSize64 {
 		w.Close()
-		return err
+		return errors.New("安装包解压长度不一致")
 	}
 	return w.Close()
 }

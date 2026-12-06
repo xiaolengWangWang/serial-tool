@@ -350,6 +350,10 @@ type downloadRefused struct{ error }
 
 // downloadAsset 是不含域名白名单的下载实现,白名单在 DownloadUpdate 里把关。
 func downloadAsset(ctx context.Context, info UpdateInfo, dir string, progress func(done, total int64)) (string, error) {
+	if sum, err := hex.DecodeString(info.SHA256); err != nil || len(sum) != sha256.Size {
+		return "", errors.New("更新包缺少有效 SHA-256，拒绝下载")
+	}
+	info.SHA256 = strings.ToLower(info.SHA256)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
