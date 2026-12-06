@@ -64,9 +64,9 @@ func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
 
 func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
 	var sidecar failedBatchSidecar
-	data, err := os.ReadFile(path)
+	data, err := readBoundedRegularFile(path, maxFailedBatchRecoveryBytes)
 	if err != nil {
-		return sidecar, err
+		return sidecar, fmt.Errorf("读取失败批次 sidecar 失败：%w", err)
 	}
 	if err := json.Unmarshal(data, &sidecar); err != nil {
 		return sidecar, fmt.Errorf("失败批次 sidecar JSON 无效：%w", err)

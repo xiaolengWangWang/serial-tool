@@ -248,15 +248,7 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 	warnings := make([]string, 0)
 	for _, path := range paths {
 		item := FailedBatchDiagnostic{Filename: filepath.Base(path)}
-		info, err := os.Stat(path)
-		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
-		if info.Size() > diagnosticSidecarReadLimit {
-			item.Error = fmt.Sprintf("sidecar 超过 %d 字节安全读取上限", diagnosticSidecarReadLimit)
-			out = append(out, item)
-			warnings = append(warnings, item.Filename+": "+item.Error)
-			continue
-		}
-		data, err := os.ReadFile(path)
+		data, err := readBoundedRegularFile(path, diagnosticSidecarReadLimit)
 		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
 		var sidecar failedBatchSidecar
 		if err := json.Unmarshal(data, &sidecar); err != nil {
@@ -289,7 +281,7 @@ func collectArchiveManifests(dir string) ([]ArchiveManifest, []string) {
 	out := make([]ArchiveManifest, 0, len(paths))
 	warnings := make([]string, 0)
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
+		data, err := readBoundedRegularFile(path, 1<<20)
 		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+redactDiagnosticPath(err.Error(), dir)); continue }
 		var manifest ArchiveManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
