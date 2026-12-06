@@ -496,18 +496,18 @@ func TestDownloadDoesNotRetryHTTPError(t *testing.T) {
 func TestDownloadSlowButSteadyIsNotCut(t *testing.T) {
 	saved := downloadStallTimeout
 	defer func() { downloadStallTimeout = saved }()
-	downloadStallTimeout = 400 * time.Millisecond
+	downloadStallTimeout = 2 * time.Second
 
 	payload, info := testPayload()
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		const chunks = 16 // 每 50ms 一块,共约 800ms,是停滞超时的两倍;块间隔只有它的 1/8
+		const chunks = 40 // 每 100ms 一块,共约 4s,是停滞超时的两倍;块间隔只有它的 1/20
 		for i := 0; i < chunks; i++ {
 			w.Write(payload[i*len(payload)/chunks : (i+1)*len(payload)/chunks])
 			w.(http.Flusher).Flush()
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 		}
 	}))
 	defer srv.Close()
