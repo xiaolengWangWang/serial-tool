@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,14 @@ type engineSession struct {
 type EngineStore struct {
 	mu sync.RWMutex
 	rotationMu sync.Mutex
+	// closeMu serializes Close retries. closed only stops new work; closeComplete
+	// is set only after the DB and process lease have both been released.
+	closeMu sync.Mutex
+	closeComplete bool
+	closeErr error
+	rotationStopped bool
+	leaseClosed bool
+	failedBatchSidecarPath string
 	db *UnifiedDB
 	recorder *UnifiedRecorder
 	dir, path string
@@ -417,28 +426,71 @@ func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (
 	}
 }
 
+var errFailedBatchSidecarTooLarge = errors.New("失败批次 sidecar 超过大小上限")
+
+type sidecarLimitWriter struct {
+	writer io.Writer
+	remaining int64
+}
+
+func (w *sidecarLimitWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, fmt.Errorf("%w：上限 %d bytes", errFailedBatchSidecarTooLarge, maxFailedBatchRecoveryBytes)
+	}
+	n, err := w.writer.Write(p)
+	w.remaining -= int64(n)
+	return n, err
+}
+
 func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt int64) (string, error) {
+	return writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, maxFailedBatchRecoveryBytes)
+}
+
+// writeFailedBatchSidecarAtLimit streams JSON through a hard byte limit. The
+// injected limit keeps boundary tests small; production always uses the same
+// 256 MiB limit enforced by the recovery reader.
+func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt, limit int64) (string, error) {
 	if len(events) == 0 { return "", nil }
+	if limit <= 0 { return "", fmt.Errorf("失败批次 sidecar 大小上限无效：%d", limit) }
 	meta, err := db.VolumeMetadata(context.Background())
 	if err != nil { return "", err }
 	sidecar := failedBatchSidecar{
 		FormatVersion: 1, StoreUID: meta.StoreUID, VolumeID: meta.VolumeID,
 		CreatedAt: createdAt, Events: events,
 	}
-	data, err := json.Marshal(sidecar)
-	if err != nil { return "", err }
 	name := fmt.Sprintf("commbox-failed-batch-%d.json", sidecar.CreatedAt)
 	path := filepath.Join(dir, name)
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil { return "", err }
-	if _, err := f.Write(data); err != nil { _ = f.Close(); _ = os.Remove(tmp); return "", err }
-	if err := f.Sync(); err != nil { _ = f.Close(); _ = os.Remove(tmp); return "", err }
-	if err := f.Close(); err != nil { _ = os.Remove(tmp); return "", err }
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+	}
+	encoder := json.NewEncoder(&sidecarLimitWriter{writer: f, remaining: limit})
+	if err := encoder.Encode(sidecar); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
 	// Publish atomically without replacing an existing recovery record.
 	// Rename is not safe here: on Unix it replaces an existing destination.
-	if err := os.Link(tmp, path); err != nil { _ = os.Remove(tmp); return "", err }
-	if err := os.Remove(tmp); err != nil { return "", err }
+	if err := os.Link(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := os.Remove(tmp); err != nil {
+		// The final link is already durable. Return its path so Close can cache
+		// it and retry only temporary-file cleanup, never write a duplicate.
+		return path, fmt.Errorf("清理失败批次 sidecar 临时文件失败：%w", err)
+	}
 	return path, nil
 }
 
@@ -451,42 +503,111 @@ func (s *EngineStore) RecorderStats() RecorderStats {
 }
 
 func (s *EngineStore) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return s.closeWithContext(ctx)
+}
+
+// closeWithContext performs a retryable shutdown. A timeout or persistence
+// failure leaves the DB and lease available for a later Close attempt.
+func (s *EngineStore) closeWithContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.closeComplete {
+		return s.closeErr
+	}
+
 	s.mu.Lock()
-	if s.closed { s.mu.Unlock(); return nil }
-	s.closed = true
-	stop, loopDone := s.rotationStop, s.rotationLoopDone
+	s.closed = true // stop accepting new events, but do not imply shutdown completed
+	if !s.rotationStopped {
+		if s.rotationStop != nil {
+			close(s.rotationStop)
+		}
+		s.rotationStopped = true
+	}
+	loopDone := s.rotationLoopDone
 	s.mu.Unlock()
-	if stop != nil { close(stop) }
-	if loopDone != nil { <-loopDone }
+
+	if loopDone != nil {
+		select {
+		case <-loopDone:
+		case <-ctx.Done():
+			return fmt.Errorf("等待 SQLite 分卷后台任务退出超时：%w", ctx.Err())
+		}
+	}
 
 	// Serialize shutdown with diagnostic export and volume rollover. Export holds
 	// rotationMu while reading immutable volume files but does not hold s.mu.
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	err := s.recorder.Close(ctx)
+
+	recorderErr := s.recorder.Close(ctx)
 	if ctx.Err() != nil {
-		return fmt.Errorf("关闭 SQLite Recorder 超时；数据库连接保持打开以避免并发关闭：%w", ctx.Err())
+		return fmt.Errorf("关闭 SQLite Recorder 超时；数据库连接和 Lease 保持打开，可重试关闭：%w", ctx.Err())
 	}
-	s.mu.RLock()
+
 	db := s.db
-	s.mu.RUnlock()
-	if err != nil {
-		path, sidecarErr := writeFailedBatchSidecar(s.dir, db, s.recorder.FailedEvents())
-		if sidecarErr != nil {
-			err = errors.Join(err, fmt.Errorf("写入失败批次 sidecar 失败：%w", sidecarErr))
-		} else {
-			err = fmt.Errorf("SQLite Recorder 关闭失败，未提交批次已保存在 %s：%w", path, err)
+	if recorderErr != nil && s.failedBatchSidecarPath == "" {
+		events := s.recorder.FailedEvents()
+		stats := s.recorder.Stats()
+		if int64(len(events)) != stats.Uncommitted {
+			return errors.Join(recorderErr, fmt.Errorf("失败批次对账不一致：sidecar 事件 %d 条，未提交统计 %d 条；数据库连接和 Lease 保持打开", len(events), stats.Uncommitted))
+		}
+		if len(events) > 0 {
+			path, sidecarErr := writeFailedBatchSidecar(s.dir, db, events)
+			if path != "" {
+				s.failedBatchSidecarPath = path
+			}
+			if sidecarErr != nil {
+				return errors.Join(recorderErr, fmt.Errorf("写入失败批次 sidecar 失败；数据库连接和 Lease 保持打开，可重试关闭：%w", sidecarErr))
+			}
+			recorderErr = fmt.Errorf("SQLite Recorder 关闭失败，未提交批次已保存在 %s：%w", path, recorderErr)
+		} else if stats.Uncommitted > 0 {
+			return fmt.Errorf("%w；存在 %d 条未提交事件但没有可持久化的失败批次，数据库连接和 Lease 保持打开", recorderErr, stats.Uncommitted)
 		}
 	}
-	closeErr := db.Close()
-	// The descriptor releases the lease even if another operation is waiting
-	// on the directory lock. A failed cleanup leaves a recoverable stale file.
-	lock, lockErr := lockStoreFile(ctx, s.dir, storeMutationLock)
-	if lockErr != nil {
-		return errors.Join(err, closeErr, lockErr, s.lease.Close())
+
+	if s.failedBatchSidecarPath != "" {
+		if err := os.Remove(s.failedBatchSidecarPath + ".tmp"); err != nil && !os.IsNotExist(err) {
+			return errors.Join(recorderErr, fmt.Errorf("清理失败批次 sidecar 临时文件失败；数据库连接和 Lease 保持打开：%w", err))
+		}
+	}
+
+	// Acquire the directory mutation lock before closing SQLite. This prevents
+	// another process from opening or rotating the store while this instance
+	// still owns the active DB and lease.
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if err != nil {
+		return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite 前获取存储锁失败；数据库连接和 Lease 保持打开：%w", err))
 	}
 	defer lock.Close()
-	return errors.Join(err, closeErr, s.lease.Close(), os.Remove(s.lease.Name()))
+
+	if db == nil {
+		return errors.Join(recorderErr, errors.New("SQLite EngineStore 数据库连接为空，Lease 保持打开"))
+	}
+	if err := db.Close(); err != nil {
+		return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite 数据库失败；Lease 保持打开，可重试：%w", err))
+	}
+
+	if s.lease != nil && !s.leaseClosed {
+		if err := s.lease.Close(); err != nil {
+			// os.File.Close invalidates the descriptor even when it reports an
+			// underlying close error; a later Close retry can finish file cleanup.
+			s.leaseClosed = true
+			return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite Lease 文件描述符失败，可重试清理：%w", err))
+		}
+		s.leaseClosed = true
+	}
+	if s.lease != nil {
+		if err := os.Remove(s.lease.Name()); err != nil && !os.IsNotExist(err) {
+			return errors.Join(recorderErr, fmt.Errorf("删除 SQLite Lease 文件失败，可重试清理：%w", err))
+		}
+	}
+
+	s.closeComplete = true
+	s.closeErr = recorderErr
+	return recorderErr
 }
