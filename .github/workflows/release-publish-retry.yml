@@ -51,9 +51,11 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]
+          version=${RELEASE_TAG#v}
+          expected_branch="release/commbox-v$version"
           tag_sha=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")
-          jq -e --arg sha "$tag_sha" '.head_sha == $sha and .path == ".github/workflows/release.yml" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")' <<< "$run"
+          jq -e --arg sha "$tag_sha" --arg branch "$expected_branch" '.head_sha == $sha and .head_branch == $branch and .event == "workflow_dispatch" and .path == ".github/workflows/release.yml" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")' <<< "$run"
           jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100" | jq '[.[].jobs[]]')
           # A failed publish job is recoverable only when every required build succeeded.
           jq -e --arg scope "$RELEASE_SCOPE" '
@@ -64,7 +66,6 @@ jobs:
             and ([.[] | select(.name == "build (windows-2025, windows-amd64)" and .conclusion == "success")] | length) == 1
             and ([.[] | select(.name == "android" and .conclusion == (if ($scope == "all" or $scope == "windows-android") then "success" else "skipped" end))] | length) == 1
           ' <<< "$jobs"
-          version=${RELEASE_TAG#v}
           test "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)" = "$version"
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
           for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
