@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -227,13 +228,65 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
 
-	s.mu.RLock()
+	// Pause new EngineStore events while recovery reconciles the full chain.
+	// Existing accepted events must drain first so the UID scan cannot race a
+	// still-pending Recorder commit.
+	s.mu.Lock()
 	if s.closed || s.db == nil {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		return result, errors.New("SQLite EngineStore 已关闭")
 	}
+	if s.rotating {
+		s.mu.Unlock()
+		return result, errors.New("SQLite 分卷正在切换，请稍后重试")
+	}
+	if s.rotationErr != nil {
+		err := s.rotationErr
+		s.mu.Unlock()
+		return result, fmt.Errorf("SQLite 分卷状态异常，暂不允许恢复：%w", err)
+	}
+	recorder := s.recorder
+	if recorder == nil {
+		s.mu.Unlock()
+		return result, errors.New("SQLite Recorder 未初始化")
+	}
 	dir, storeUID, activePath, activeDB := s.dir, s.storeUID, s.path, s.db
+	resume := make(chan struct{})
+	s.rotating = true
+	s.rotationDone = resume
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.rotationDone == resume {
+			s.rotating = false
+			s.rotationDone = nil
+			close(resume)
+		}
+		s.mu.Unlock()
+	}()
+
+	drainTicker := time.NewTicker(20 * time.Millisecond)
+	defer drainTicker.Stop()
+	for {
+		stats := recorder.Stats()
+		if stats.FailedBatch > 0 || stats.OutcomeUnknown > 0 {
+			return result, errors.New("当前 Recorder 已处于失败状态；请重启 CommBox 后再恢复 sidecar")
+		}
+		if stats.Uncommitted == 0 && stats.QueueDepth == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return result, fmt.Errorf("等待 Recorder 排空失败：%w", ctx.Err())
+		case <-drainTicker.C:
+		}
+	}
+	s.mu.RLock()
+	closed := s.closed
 	s.mu.RUnlock()
+	if closed {
+		return result, errors.New("SQLite EngineStore 正在关闭，已取消失败批次恢复")
+	}
 
 	path, err := resolveFailedBatchSidecarPath(dir, suppliedPath)
 	if err != nil {
