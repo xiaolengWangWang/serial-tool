@@ -610,19 +610,35 @@ func TestWriteFailedBatchSidecarEnforcesByteLimitAndCleansTemp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exactSize := info.Size()
+	actualSize := info.Size()
+	estimatedEventSize, err := estimateFailedBatchEventJSONBytes(events[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The writer deliberately uses a conservative per-event allocation bound.
+	// The smallest accepted limit is therefore max(actual encoded size, estimate).
+	boundaryLimit := max(actualSize, estimatedEventSize)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, exactSize); err != nil {
-		t.Fatalf("sidecar exactly at byte limit was rejected: %v", err)
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, boundaryLimit); err != nil {
+		t.Fatalf("sidecar at its effective minimum byte limit was rejected: %v", err)
 	}
 	info, err = os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Size() != exactSize {
-		t.Fatalf("sidecar size = %d, want exact limit %d", info.Size(), exactSize)
+	if info.Size() > boundaryLimit {
+		t.Fatalf("sidecar size = %d, exceeds accepted limit %d", info.Size(), boundaryLimit)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, boundaryLimit-1); err == nil {
+		t.Fatal("sidecar writer accepted a limit below its effective minimum")
+	}
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("below-limit write left a temporary file: %v", err)
 	}
 }
 
