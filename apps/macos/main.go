@@ -210,6 +210,26 @@ func GoExportDiagnosticBundle(destination *C.char) *C.char {
 	return C.CString(string(data))
 }
 
+//export GoRecoverFailedBatchSidecar
+func GoRecoverFailedBatchSidecar(path *C.char) *C.char {
+	result := struct {
+		Result *core.FailedBatchRecoveryResult `json:"result,omitempty"`
+		Error string `json:"error,omitempty"`
+	}{}
+	if engine == nil {
+		result.Error = "数据库引擎尚未初始化"
+	} else {
+		recovered, err := engine.RecoverFailedBatchSidecar(context.Background(), C.GoString(path))
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			result.Result = &recovered
+		}
+	}
+	data, _ := json.Marshal(result)
+	return C.CString(string(data))
+}
+
 //export GoListAnalysisDatabases
 func GoListAnalysisDatabases() *C.char {
 	result := struct {
