@@ -591,8 +591,13 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 		if closeErr != nil {
 			t.Fatalf("close volume %d: %v", i+1, closeErr)
 		}
-		if eventCount != 1 {
-			t.Fatalf("volume %d event count = %d, want exactly 1", i+1, eventCount)
+		wantEventCount := 1
+		if i == 0 {
+			// StartSession writes a CONNECT system event into the first volume.
+			wantEventCount++
+		}
+		if eventCount != wantEventCount {
+			t.Fatalf("volume %d event count = %d, want %d", i+1, eventCount, wantEventCount)
 		}
 
 		if i < rotations {
@@ -611,12 +616,12 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 
 	start := base.Add(-time.Second).Format(time.RFC3339Nano)
 	end := base.Add((rotations + 1) * time.Second).Format(time.RFC3339Nano)
-	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations+1)
+	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations+2)
 	if err != nil {
 		t.Fatalf("cross-volume continuous analysis failed: %v", err)
 	}
 	if !strings.Contains(report, "数据库分卷：13 个") ||
-		!strings.Contains(report, "筛选总计：13 条") ||
+		!strings.Contains(report, "筛选总计：14 条") ||
 		!strings.Contains(report, "Session UID：multi-volume-continuity-session") {
 		t.Fatalf("cross-volume analysis summary is incomplete:\n%s", report)
 	}
@@ -627,14 +632,22 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 			sourceVolumes = append(sourceVolumes, strings.TrimPrefix(line, "来源分卷："))
 		}
 	}
-	if len(sourceVolumes) != rotations+1 {
+	expectedSources := make([]string, 0, rotations+2)
+	for i, name := range names {
+		if i == 0 {
+			// The first volume also contains the session CONNECT event.
+			expectedSources = append(expectedSources, name)
+		}
+		expectedSources = append(expectedSources, name)
+	}
+	if len(sourceVolumes) != len(expectedSources) {
 		t.Fatalf("detail source volume count = %d, want %d; report:\n%s",
-			len(sourceVolumes), rotations+1, report)
+			len(sourceVolumes), len(expectedSources), report)
 	}
 	for i, source := range sourceVolumes {
-		if source != names[i] {
+		if source != expectedSources[i] {
 			t.Fatalf("cross-volume chronology at event %d came from %s, want %s",
-				i, source, names[i])
+				i, source, expectedSources[i])
 		}
 	}
 }
