@@ -41,7 +41,73 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Unified Recorder sustained throughput benchmark
-        run: go test -run '^$' -bench '^BenchmarkUnifiedRecorderCommitThroughput$' -benchtime=5s -count=2 ./core
+        run: go test -run '^
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Build macOS desktop bridge
+        run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path go.mod -Pattern 'modernc.org/sqlite v1.60.1')) { throw 'SQLite driver version mismatch' }
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests
+        run: go test -count=1 -timeout=10m ./...
+ -bench '^BenchmarkUnifiedRecorderCommitThroughput
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Build macOS desktop bridge
+        run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path go.mod -Pattern 'modernc.org/sqlite v1.60.1')) { throw 'SQLite driver version mismatch' }
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests
+        run: go test -count=1 -timeout=10m ./...
+ -benchtime=10s -count=5 ./core
 
   macos:
     runs-on: macos-15
