@@ -10,16 +10,17 @@
 - SQLite：`v1.6.0 / Schema v2`
 - main 基线：`c963803c68f67efc467637ed58e6bee789566b15`
 - 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
-- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`
-- 当前代码提交：`fa0b85baa92114bb7d735d5844937cd6fa81dfed`（后续文档提交不改变本节所指代码基线）
-- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限与 SHA-256 校验、诊断路径脱敏、有界文件读取、归档清单限额、设置文件符号链接防护及原子写入。
-- 最新代码提交对应 CI：Run `47665210404`（Windows/Linux 全量测试）与 `47665210328`（五平台构建及 Linux Race Detector）；以本节更新时 GitHub 最新状态为准。
-- 先前通过的五平台产物仅作为构建基线；每次代码修复后必须使用最新通过提交重新生成并检查附件，不能复用旧提交产物发布。
+- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`（比 main 超前 27 个提交，落后 0 个）
+- 当前代码提交：`37f43d4be89bd136c2f5017af023d63adf928a15`
+- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限与 SHA-256 校验、诊断路径脱敏、有界文件读取、归档清单限额、归档/恢复防覆盖、设置文件符号链接防护及原子写入。
+- 当前提交 CI：Run `47666215461`（Windows/Linux 全量测试）与 `47666215451`（五平台构建及 Linux Race Detector），均已通过。
+- 最新五平台产物来自 Run `47666215451`：Windows x64 Artifact `15994577851`、Linux ARM64 `15994652300`、macOS Intel `15993848816`、macOS Apple Silicon `15995230337`、Linux AMD64 `15995060671`。
+- 五个外层 Artifact ZIP 均通过 CRC 检查；Windows 完整 ZIP 与 GUI ZIP 内部 SHA-256 清单逐项匹配；Linux AMD64/ARM64 tar.gz 可读取，二进制分别为静态链接 x86-64 / AArch64，AMD64 `-version` 返回 `1.1.2`。
+- macOS Intel / Apple Silicon DMG 由原生 Runner 完成只读挂载、App 主程序、Applications 链接、Info.plist 版本及代码签名检查。以上是 Actions 构建附件，不是 GitHub Release。
 - v1.1.2 Tag：未创建；GitHub Release：未发布。
-- 当前状态：代码审核修复继续推进；不得把 CI/交叉编译通过等同于桌面实机和现场验收完成。
 - 尚需人工验收：Windows/macOS GUI 启动与数据库管理操作、真实串口 loopback、50 MiB 阈值小时级多卷压力、失败批次人工恢复演练，以及参考硬件性能复测。
 - 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 合并后从已验收 main 创建正式发布分支。
-- 当前尚无审核修复 PR；完成代码和文档集中复核后再创建 Draft PR，测试通过后才合并 main。
+- 当前尚无审核修复 PR；完成代码和文档集中复核后创建 Draft PR，测试通过后再合并 main。
 
 ## 历史实施与性能快照
 
@@ -187,8 +188,8 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 
 - PR #14 的 CommBox v1.1.2 发布准备变更已合并 main。
 - 审核修复分支已补齐 TryLock、断开事件会话关联、关闭重试、Sidecar 大小/摘要校验、诊断路径脱敏、有界文件读取、归档清单限额和设置文件安全写入。
-- 最近代码基线的 Windows/Linux 全量测试、Linux Race Detector、五平台构建均已通过；每次新增提交仍须重新验证。
-- 五平台产物静态核验已覆盖外层 ZIP CRC、Windows 完整包/GUI 包 SHA-256、Linux 架构与版本号；macOS DMG 挂载、版本、链接和签名由原生 Runner 检查。最新提交必须重新生成附件后再做最终验收。
+- 当前代码提交 `37f43d4` 的 Windows/Linux 全量测试、Linux Race Detector、五平台构建均已通过。
+- 最新五平台产物已下载核验：外层 ZIP CRC 全部通过，Windows 完整包/GUI 包 SHA-256 全部匹配，Linux 二进制架构与版本号正确，macOS DMG 原生 Runner 挂载和签名检查通过。
 - Windows/macOS GUI 实机验收、真实串口 loopback、50 MiB 阈值小时级多卷压力和人工失败批次恢复演练仍待完成。
 - 当前审核分支不是正式发布分支；PR 合并后创建 `release/commbox-v1.1.2`，再执行正式发布工作流。
 - CommBox v1.1.2 Tag 尚未创建，GitHub Release 尚未发布。

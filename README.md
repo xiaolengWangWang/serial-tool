@@ -141,7 +141,7 @@ CommBox v1.1.2 使用新的统一通信事件库。新库采用独立的 Schema 
 | `events` | TX / RX / SYS 事件、时间、状态、连接信息和摘要 |
 | `event_payloads` | 与事件一一关联的原始通信 BLOB |
 
-Windows 数据目录为 `%AppData%\\CommBox\\data`，macOS 为 `~/Library/Application Support/CommBox/data`。数据库、WAL、SHM 总大小达到 **50 MiB** 后自动切卷，后台每 500 ms 检查；封存分卷压缩为 gzip，并生成 SHA-256 清单。分析窗口可按时间和方向跨卷连续查询。
+Windows 数据目录为 `%AppData%\CommBox\data`，macOS 为 `~/Library/Application Support/CommBox/data`。数据库、WAL、SHM 总大小达到 **50 MiB** 后自动切卷，后台每 500 ms 检查；封存分卷压缩为 gzip，并生成 SHA-256 清单。分析窗口可按时间和方向跨卷连续查询。
 
 Recorder 写入失败时会保留失败批次 Sidecar，最大 256 MiB，并记录 SHA-256。程序不会在启动时盲目重放；用户可在数据库管理窗口显式执行核对和幂等恢复。Windows 与 macOS GUI 提供数据库分析、诊断 ZIP 导出和失败批次恢复入口。
 
