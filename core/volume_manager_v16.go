@@ -506,7 +506,7 @@ func publishUnifiedVolume(ctx context.Context, path string, identity recorder.Vo
 	if err := removeClosedSQLiteSidecars(pending); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(pending, path); err != nil {
+	if err := publishFileNoReplace(pending, path); err != nil {
 		return nil, fmt.Errorf("发布新分卷失败：%w", err)
 	}
 	return OpenUnifiedDB(ctx, path)
