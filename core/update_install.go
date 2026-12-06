@@ -48,7 +48,7 @@ func updateInstallDir() (string, bool) {
 // CanInstallUpdate 判断这次发布能否在软件内直接安装。
 func CanInstallUpdate(info UpdateInfo) bool {
 	_, ok := updateInstallDir()
-	return ok && info.AssetURL != "" && strings.HasSuffix(info.AssetName, ".zip")
+	return ok && info.AssetURL != "" && strings.HasSuffix(info.AssetName, ".zip") && validSHA256(info.SHA256)
 }
 
 // UpdateCacheDir 是软件内安装时下载安装包的目录,装好后安装包即删除。
@@ -128,22 +128,22 @@ func installZip(pkg, dir string) (string, error) {
 	defer os.RemoveAll(stage)
 
 	var files []string // 相对 dir 的路径
-hasMain := false
-for i, f := range z.File {
-	rel := rels[i]
-	if rel == "" { // 目录项不需要解压,父目录由文件项创建
-		continue
+	hasMain := false
+	for i, f := range z.File {
+		rel := rels[i]
+		if rel == "" { // 目录项不需要解压,父目录由文件项创建
+			continue
+		}
+		dst := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return "", err
+		}
+		if err := extractZipFile(f, dst); err != nil {
+			return "", fmt.Errorf("解压 %s 失败: %w", f.Name, err)
+		}
+		files = append(files, rel)
+		hasMain = hasMain || strings.EqualFold(rel, updateMainExe)
 	}
-	dst := filepath.Join(stage, rel)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", err
-	}
-	if err := extractZipFile(f, dst); err != nil {
-		return "", fmt.Errorf("解压 %s 失败: %w", f.Name, err)
-	}
-	files = append(files, rel)
-	hasMain = hasMain || strings.EqualFold(rel, updateMainExe)
-}
 	if !hasMain {
 		return "", fmt.Errorf("安装包里没有 %s", updateMainExe)
 	}
