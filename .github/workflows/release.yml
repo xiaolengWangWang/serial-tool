@@ -4,6 +4,8 @@ on:
     branches:
       - feature/sqlite-unified-v1.6.0-implementation
       - 'release/**'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       scope:
@@ -16,7 +18,11 @@ on:
           - all
         default: windows
       publish:
-        description: Publish a release after all platform builds and tests pass
+        description: Publish a formal release after all required checks pass
+        type: boolean
+        default: false
+      hardware_acceptance_confirmed:
+        description: Confirm Windows/macOS GUI, serial loopback and storage soak acceptance are complete
         type: boolean
         default: false
 permissions:
@@ -38,8 +44,16 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Generate Windows VERSIONINFO resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1
       - name: Test
         run: go test -count=1 -timeout=5m ./...
+      - name: Restore tracked Windows VERSIONINFO resources
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1 -Restore
       - name: Build Windows
         if: runner.os == 'Windows'
         shell: pwsh
@@ -185,7 +199,7 @@ jobs:
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && ((github.event_name == 'push' && github.ref == 'refs/heads/release/commbox-v1.1.1') || (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/heads/release/'))) && needs.build.result == 'success' && needs.race.result == 'success' && (github.event_name == 'push' || inputs.scope == 'windows' || inputs.scope == 'desktop' || needs.android.result == 'success') }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.hardware_acceptance_confirmed && startsWith(github.ref, 'refs/heads/release/commbox-v') && (inputs.scope == 'desktop' || inputs.scope == 'all') && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'desktop' || (inputs.scope == 'all' && needs.android.result == 'success')) }}
     needs: [build, race, android]
     runs-on: ubuntu-24.04
     permissions:
@@ -200,13 +214,22 @@ jobs:
       - name: Publish verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SCOPE: ${{ inputs.scope }}
+          RELEASE_SCOPE: ${{ github.event_name == 'push' && 'desktop' || inputs.scope }}
         shell: bash
         run: |
           set -euo pipefail
           version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
           tag="v$version"
-          test -n "$version"
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          expected_branch="release/commbox-v$version"
+          if [[ "$GITHUB_REF_NAME" != "$expected_branch" ]]; then
+            echo "Release branch $GITHUB_REF_NAME does not match version $version (expected $expected_branch)" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Refusing to reuse existing tag $tag" >&2
+            exit 1
+          fi
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
           # ZIP 为必需交付格式；.7z 为可选附件，缺失时不阻断发布。
           for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
@@ -230,3 +253,7 @@ jobs:
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
           gh release create "$tag" --target "$GITHUB_SHA" --draft --title "$title" --notes-file build/release-notes.md build/release/*
           gh release edit "$tag" --draft=false --latest
+          published=$(gh release view "$tag" --json tagName,isDraft,isPrerelease,assets)
+          jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false and .isPrerelease == false and ([.assets[].name] | index("SHA256SUMS.txt") != null)' <<< "$published"
+          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$latest_tag" = "$tag"

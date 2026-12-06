@@ -54,8 +54,12 @@ $outputDir = Join-Path $repoRoot ('build\windows-' + $version)
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
 Push-Location $repoRoot
+$versionResourcesPrepared = $false
 try {
     if ((git status --porcelain).Length -ne 0) { throw 'Release source tree must be clean' }
+    $versionResourcesPrepared = $true
+    & (Join-Path $PSScriptRoot 'windows-version-resources.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot generate current Windows VERSIONINFO resources' }
     $tag = 'v' + $version
     if ($SkipTagCheck) {
         Write-Warning ('Skipping the ' + $tag + ' tag check; this build is NOT a release build')
@@ -148,4 +152,14 @@ try {
     Write-Output ('CommBox ' + $version + ' / VirtualCOM ' + $vcomVersion + ' built from clean commit ' + $commit)
     Get-ChildItem (Join-Path $outputDir '*.exe') | ForEach-Object { '{0,-20} {1,7:N2} MB' -f $_.Name, ($_.Length / 1MB) }
     Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath | Format-List
-} finally { Pop-Location }
+} finally {
+    if ($versionResourcesPrepared) {
+        try {
+            & (Join-Path $PSScriptRoot 'windows-version-resources.ps1') -Restore
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not restore tracked Windows VERSIONINFO resources.' }
+        } catch {
+            Write-Warning ('Could not restore tracked Windows VERSIONINFO resources: ' + $_)
+        }
+    }
+    Pop-Location
+}
