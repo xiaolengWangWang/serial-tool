@@ -1,4 +1,4 @@
-﻿# 从已校验的 Windows ZIP 生成完整 7z 包，以及只含主程序的 ZIP / 7z 包。
+﻿# 从已校验的 Windows ZIP 生成 GUI 专用 ZIP，并校验两个 ZIP 的文件清单和 SHA256。
 # EXE 内容保持不变；Windows ZIP 为唯一交付压缩格式。
 # 示例：powershell -File scripts/compress-windows.ps1 -SourceArchive build/CommBox-<版本>-Windows-x64.zip
 [CmdletBinding()]
@@ -114,7 +114,6 @@ foreach ($path in $packagePaths) {
     }
 }
 
-# Report success only after mandatory ZIP creation and SHA256 verification completed.
 # Reset the process result only after mandatory ZIP creation and SHA256 verification succeeded.
 $global:LASTEXITCODE = 0
 exit 0
