@@ -86,6 +86,67 @@ func copyWithContext(ctx context.Context,dst io.Writer,src io.Reader)(int64,erro
 	}
 }
 
+// verifySQLiteDatabaseIntegrity checks both SQLite's page/index integrity and
+// relational foreign-key consistency before an archive is accepted or restored.
+func verifySQLiteDatabaseIntegrity(ctx context.Context, db *sql.DB) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if db == nil {
+		return errors.New("SQLite integrity check requires a database")
+	}
+	rows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
+	if err != nil {
+		return fmt.Errorf("SQLite integrity_check 执行失败：%w", err)
+	}
+	count := 0
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		var message string
+		if err := rows.Scan(&message); err != nil {
+			rows.Close()
+			return err
+		}
+		count++
+		if message != "ok" {
+			rows.Close()
+			return fmt.Errorf("SQLite integrity_check 失败：%s", message)
+		}
+	}
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if err := errors.Join(rowsErr, closeErr); err != nil {
+		return err
+	}
+	if count != 1 {
+		return fmt.Errorf("SQLite integrity_check 返回 %d 条结果，预期 1 条 ok", count)
+	}
+	fkRows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return fmt.Errorf("SQLite foreign_key_check 执行失败：%w", err)
+	}
+	if fkRows.Next() {
+		var table, parent string
+		var rowID sql.NullInt64
+		var fkID int
+		if err := fkRows.Scan(&table, &rowID, &parent, &fkID); err != nil {
+			fkRows.Close()
+			return err
+		}
+		fkRows.Close()
+		return fmt.Errorf("SQLite foreign_key_check 发现约束冲突：table=%s rowid=%v parent=%s fk=%d", table, rowID, parent, fkID)
+	}
+	rowsErr = fkRows.Err()
+	closeErr = fkRows.Close()
+	if err := errors.Join(rowsErr, closeErr); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 // ArchiveSQLiteVolume creates a gzip archive only after a successful WAL TRUNCATE
 // checkpoint. It verifies the compressed checksum and decompressed source checksum
 // before atomically publishing the archive and its manifest. The source is never deleted.
@@ -159,6 +220,9 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 	}
 	if volume.State != "SEALED" {
 		return ArchiveManifest{}, fmt.Errorf("只能归档已封存分卷，当前状态：%s", volume.State)
+	}
+	if err := verifySQLiteDatabaseIntegrity(ctx, db); err != nil {
+		return ArchiveManifest{}, fmt.Errorf("归档前数据库完整性检查失败：%w", err)
 	}
 	var busy, logFrames, checkpointed int
 	if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
@@ -348,9 +412,10 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 
 	check,err:=sql.Open("sqlite",unifiedSQLiteURI(tempPath,"ro",false));if err!=nil{return ArchiveManifest{},err}
 	check.SetMaxOpenConns(1)
-	var integrity string
-	if err:=check.QueryRowContext(ctx,"PRAGMA integrity_check").Scan(&integrity);err!=nil{check.Close();return ArchiveManifest{},err}
-	if integrity!="ok"{check.Close();return ArchiveManifest{},fmt.Errorf("恢复数据库完整性检查失败：%s",integrity)}
+	if err := verifySQLiteDatabaseIntegrity(ctx, check); err != nil {
+		check.Close()
+		return ArchiveManifest{}, fmt.Errorf("恢复数据库完整性检查失败：%w", err)
+	}
 	kind,version,err:=recorder.DetectSchema(ctx,check)
 	if err!=nil{check.Close();return ArchiveManifest{},err}
 	if kind!=recorder.SchemaUnified||version!=manifest.SchemaVersion{check.Close();return ArchiveManifest{},errors.New("恢复数据库 schema 与归档清单不一致")}
