@@ -13,9 +13,10 @@ CommBox v1.1.1 是基于 v1.1.0 的维护与安全更新。本版本保留 SQLit
 
 ## SQLite v1.6.0
 
-- 沿用 v1.1.0 的 SQLite v1.6.0 存储内核。
-- 不新增数据库迁移，不改变 sessions、events、event_payload 等现有表结构。
-- 不改变 50 MiB 自动切卷、跨卷连续查询和诊断包数据格式。
+- 沿用 v1.1.0 的 SQLite v1.6.0 存储内核，当前数据库 Schema 为 v2。
+- 不新增数据库迁移，不改变 sessions、events、event_payloads 等现有表结构。
+- 旧版 `serial-data-*.sqlite3` 数据库及开发阶段 Schema v1 与当前 Schema v2 不兼容；新版不会自动迁移、导入、修改或删除旧数据库文件。
+- 不改变 50 MiB 自动切卷、跨卷连续查询和诊断包数据格式；封存卷压缩为 gzip 并生成 SHA-256 清单，原始 SQLite 分卷保留。
 
 ## 平台安装包
 
