@@ -23,9 +23,44 @@ type engineSession struct {
 	startedAt int64
 }
 
+type contextMutex struct {
+	once sync.Once
+	token chan struct{}
+}
+
+func (m *contextMutex) init() {
+	m.once.Do(func() {
+		m.token = make(chan struct{}, 1)
+		m.token <- struct{}{}
+	})
+}
+
+func (m *contextMutex) Lock() {
+	m.init()
+	<-m.token
+}
+
+func (m *contextMutex) LockContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.init()
+	select {
+	case <-m.token:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *contextMutex) Unlock() {
+	m.init()
+	m.token <- struct{}{}
+}
+
 type EngineStore struct {
 	mu sync.RWMutex
-	rotationMu sync.Mutex
+	rotationMu contextMutex
 	// closeMu serializes Close retries. closed only stops new work; closeComplete
 	// is set only after the DB and process lease have both been released.
 	closeMu sync.Mutex
@@ -545,7 +580,9 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 
 	// Serialize shutdown with diagnostic export and volume rollover. Export holds
 	// rotationMu while reading immutable volume files but does not hold s.mu.
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return fmt.Errorf("等待 SQLite 分卷/诊断操作结束超时；数据库连接和 Lease 保持打开，可重试关闭：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 
 	recorderErr := s.recorder.Close(ctx)
