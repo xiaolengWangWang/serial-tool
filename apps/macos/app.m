@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1535,7 +1536,7 @@ static NSString *humanBytes(long long n) {
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = NO;
     panel.allowsMultipleSelection = NO;
-    panel.allowedFileTypes = @[@"json"];
+    panel.allowedContentTypes = @[UTTypeJSON];
     char *dirRaw = GoDatabaseInfo();
     NSString *dataDir = [NSString stringWithUTF8String:dirRaw ?: ""];
     free(dirRaw);
