@@ -1,15 +1,26 @@
 # CommBox / VirtualCOM SQLite v1.6.0 — 发布验收记录
 
-- 记录日期：2026-12-06
-- 仓库：xiaolengWangWang/serial-tool
-- 分支：`feature/sqlite-unified-v1.6.0-implementation`
-- 产品版本：CommBox 1.0.1（当前源码基线；既有 v1.0.1 已发布）/ VirtualCOM 当前安装包版本
-- SQLite 规范：v1.6.0，内部 Schema v2
-- 最新产品代码提交：`b411a527aff57496032a25b03343d84b1127fd5b`
-- 最新完整 SQLite CI：[47614483545 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47614483545)
-- 最新五平台构建：[47614483486 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47614483486)
-- macOS Race、Go Vet、Bridge 和 GUI layout smoke test：全部通过（486 项布局组合，0 失败）
-- PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
+> 本文包含此前 SQLite v1.6.0 实施阶段的历史性能与 CI 快照。历史快照不代表当前 CommBox v1.1.2 审核修复分支已经重新验收通过；当前状态以本节为准。
+
+## 当前发布状态（2026-12-06）
+
+- 仓库：`xiaolengWangWang/serial-tool`
+- CommBox 目标版本：`v1.1.2`
+- VirtualCOM 独立版本：`v0.2.3`（不随本次升级）
+- SQLite：`v1.6.0 / Schema v2`
+- main 基线：`c963803c68f67efc467637ed58e6bee789566b15`
+- 正式发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
+- 正式发布分支：`release/commbox-v1.1.2`
+- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`
+- 当前审核修复提交：`f243a2b6fa01688ef62aa60a1e70a6b842e4ea27`
+- v1.1.2 Tag：未创建
+- v1.1.2 GitHub Release：未发布
+- 当前审核状态：P1 关闭/Sidecar 持久化风险及 P2 限额/工作流/文档问题正在修复；修复分支尚未完成统一测试。
+- 发布门槛：修复代码、集中复核、最后统一测试；Windows/macOS GUI、真实串口、小时级压力及人工恢复仍须独立实机验收。
+
+## 历史实施与性能快照
+
+以下章节记录 SQLite v1.6.0 原实施分支此前完成的自动化验证、性能基准与安装包检查。所有历史 Run ID、旧版本号、旧分支及旧 PR 状态仅用于追溯，不应作为 CommBox v1.1.2 当前分支的验收凭证。
 
 ## 1. SQLite v1.6.0 自动化验收
 
@@ -169,29 +180,19 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 5. 在明确的参考硬件上复测 UID 优化后的性能，确认 10,000 events/s 是否为硬性发布门槛。
 6. 完成独立代码审查；当前没有独立审查结论。
 
-## 7. 发布控制状态
+## 7. 发布控制状态（当前状态以文档顶部为准）
 
-- SQLite v1.6.0 Linux Race / Windows 测试 / macOS Bridge：通过。
-- 五平台构建：通过。
-- macOS Intel / Apple Silicon DMG 挂载验收：通过。
-- 50 MiB 自动切卷与 13 卷连续查询：通过。
-- 失败批次跨卷核对与幂等恢复：通过。
-- 多行 SQL 批量写入：通过。
-- UID 并发唯一性与性能优化：通过。
-- EPYC 7763 与 Intel Xeon 6975P 两种 Runner 的 10,000 events/s 基准：通过；现场硬件验证：待完成。
-- Windows/macOS GUI 实机验收：待完成。
-- 真实串口 loopback：待完成。
-- 小时级多卷现场压力：待完成。
-- 独立代码审查：待完成。
-- SQLite v1.6.0 下一版本 GitHub Release：未创建；既有 v1.0.1 Release 已发布。
-- SQLite v1.6.0 下一版本 Tag：未创建；既有 v1.0.1 Tag 已发布。
-- main 合并：未执行。
-- PR #7：保持 Draft。
-
-所有剩余准入项完成前，不合并 main、不创建正式 Tag、不发布正式版本。
+- PR #14 的 CommBox v1.1.2 发布准备变更已合并 main。
+- 审核修复分支正在落实 EngineStore 关闭重试、失败批次 Sidecar 持久化保护、256 MiB 写入上限、发布 scope 一致性和验收文档更新。
+- 修复代码尚未完成集中复核与最终统一测试；不得把此前 SQLite v1.6.0 的历史 CI 结果视为本次修复分支的验证结果。
+- Windows/macOS GUI 实机验收、真实串口 loopback、小时级多卷现场压力和人工失败批次恢复演练仍待完成。
+- CommBox v1.1.2 Tag 尚未创建，GitHub Release 尚未发布。
+- PR #14 已合并；审核修复 PR 尚未创建。
+- 在代码修复、统一测试和必需的发布验收全部完成前，不创建正式 Tag、不发布正式版本。
 
 
-## 8. 最新 Run 476144 自动化与产物验收补充
+
+## 8. 历史 Run 476144 自动化与产物验收快照（非 v1.1.2 当前验收）
 
 ### 生产阈值连续切卷
 
