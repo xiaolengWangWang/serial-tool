@@ -331,3 +331,13 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	}
 	return result, nil
 }
+
+
+// RecoverFailedBatchSidecar exposes the explicit recovery workflow through the
+// Engine API used by the desktop database-management interfaces.
+func (e *Engine) RecoverFailedBatchSidecar(ctx context.Context, sidecarPath string) (FailedBatchRecoveryResult, error) {
+	if e == nil || e.store == nil {
+		return FailedBatchRecoveryResult{}, errors.New("Engine 尚未初始化")
+	}
+	return e.store.RecoverFailedBatchSidecar(ctx, sidecarPath)
+}
