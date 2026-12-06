@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"fmt"
 	"context"
 	"database/sql"
 	"io"
@@ -475,5 +476,165 @@ func TestWriteFailedBatchSidecarRefusesToOverwriteExistingFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temporary sidecar was not cleaned up: %v", err)
+	}
+}
+
+
+// TestEngineStoreLongRunningMultiVolumeQueryContinuity exercises repeated real
+// rotations and verifies that the database analyzer can query every volume as
+// one chronological event stream without losing session identity or payloads.
+func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVolumeLimit(1 << 20)
+	store.SetCaptureKey("multi-volume-continuity-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5504", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Now().UTC().Add(2 * time.Second).Truncate(time.Millisecond)
+	const rotations = 12
+	payload := make([]byte, 1200<<10)
+	for i := range payload {
+		payload[i] = byte((i*31 + 17) % 251)
+	}
+
+	for i := 0; i < rotations; i++ {
+		direction := "TX"
+		source := "发送"
+		if i%2 == 1 {
+			direction = "RX"
+			source = "接收"
+		}
+		if err := store.Record(Packet{
+			ID: fmt.Sprintf("multi-volume-event-%02d", i),
+			SessionKey: "multi-volume-continuity-session",
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			Direction: direction,
+			Transport: "TCP",
+			Endpoint: "127.0.0.1:5504",
+			Source: source,
+			Data: payload,
+		}); err != nil {
+			t.Fatalf("record event %d: %v", i, err)
+		}
+		waitEngineStoreRecorderIdle(t, store)
+		waitVolumeSequence(t, store, int64(i+2))
+	}
+
+	// Add one event to the final active volume so the query spans all 13 volumes.
+	if err := store.Record(Packet{
+		ID: "multi-volume-event-final",
+		SessionKey: "multi-volume-continuity-session",
+		Timestamp: base.Add(rotations * time.Second),
+		Direction: "RX",
+		Transport: "TCP",
+		Endpoint: "127.0.0.1:5504",
+		Source: "接收",
+		Data: []byte{0x01, 0x03, 0x02, 0x00, 0x2A},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+	store.EndSession()
+	waitEngineStoreRecorderIdle(t, store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := ListAnalysisDatabases(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != rotations+1 {
+		t.Fatalf("volume count = %d, want %d: %v", len(names), rotations+1, names)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	paths, err := listUnifiedVolumeFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := make([]unifiedVolumeFile, 0, len(paths))
+	for i, path := range paths {
+		volume, err := readUnifiedVolumeFile(ctx, path)
+		if err != nil {
+			t.Fatalf("read volume %d: %v", i+1, err)
+		}
+		chain = append(chain, volume)
+		wantState := "SEALED"
+		if i == rotations {
+			wantState = "ACTIVE"
+		}
+		if volume.meta.Sequence != int64(i+1) || volume.meta.State != wantState {
+			t.Fatalf("volume %d metadata sequence/state = %d/%s, want %d/%s",
+				i+1, volume.meta.Sequence, volume.meta.State, i+1, wantState)
+		}
+		if len(volume.sessions) != 1 || volume.sessions[0].Session.UID != "multi-volume-continuity-session" {
+			t.Fatalf("volume %d lost the stable session identity: %+v", i+1, volume.sessions)
+		}
+
+		db, err := openAnalysisDatabase(dir, filepath.Base(path))
+		if err != nil {
+			t.Fatalf("open volume %d for read-only verification: %v", i+1, err)
+		}
+		var eventCount int
+		err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events").Scan(&eventCount)
+		closeErr := db.Close()
+		if err != nil {
+			t.Fatalf("count events in volume %d: %v", i+1, err)
+		}
+		if closeErr != nil {
+			t.Fatalf("close volume %d: %v", i+1, closeErr)
+		}
+		if eventCount != 1 {
+			t.Fatalf("volume %d event count = %d, want exactly 1", i+1, eventCount)
+		}
+
+		if i < rotations {
+			archive := filepath.Join(dir, "archives", filepath.Base(path)+".gz")
+			if _, err := os.Stat(archive); err != nil {
+				t.Fatalf("sealed volume %d archive missing: %v", i+1, err)
+			}
+			if _, err := os.Stat(archive + ".manifest.json"); err != nil {
+				t.Fatalf("sealed volume %d archive manifest missing: %v", i+1, err)
+			}
+		}
+	}
+	if err := validateUnifiedVolumeChain(chain); err != nil {
+		t.Fatalf("13-volume chain validation failed: %v", err)
+	}
+
+	start := base.Add(-time.Second).Format(time.RFC3339Nano)
+	end := base.Add((rotations + 1) * time.Second).Format(time.RFC3339Nano)
+	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations+1)
+	if err != nil {
+		t.Fatalf("cross-volume continuous analysis failed: %v", err)
+	}
+	if !strings.Contains(report, "数据库分卷：13 个") ||
+		!strings.Contains(report, "筛选总计：13 条") ||
+		!strings.Contains(report, "Session UID：multi-volume-continuity-session") {
+		t.Fatalf("cross-volume analysis summary is incomplete:\n%s", report)
+	}
+
+	var sourceVolumes []string
+	for _, line := range strings.Split(report, "\n") {
+		if strings.HasPrefix(line, "来源分卷：") {
+			sourceVolumes = append(sourceVolumes, strings.TrimPrefix(line, "来源分卷："))
+		}
+	}
+	if len(sourceVolumes) != rotations+1 {
+		t.Fatalf("detail source volume count = %d, want %d; report:\n%s",
+			len(sourceVolumes), rotations+1, report)
+	}
+	for i, source := range sourceVolumes {
+		if source != names[i] {
+			t.Fatalf("cross-volume chronology at event %d came from %s, want %s",
+				i, source, names[i])
+		}
 	}
 }
