@@ -14,26 +14,7 @@ if ([IO.Path]::GetExtension($source) -ne '.zip') { throw 'SourceArchive must be 
 if (!$OutputDirectory) { $OutputDirectory = Split-Path -Parent $source }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-# 7z is an optional convenience format. The verified ZIP packages remain the release fallback.
-# Prefer Windows bsdtar; if it is unavailable or incompatible, continue with ZIP only.
-$tar = $null
-try {
-    $systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
-    if (Test-Path -LiteralPath $systemTar) {
-        $candidateTar = $systemTar
-    } else {
-        $candidateTar = (Get-Command tar.exe -ErrorAction Stop).Source
-    }
-    $tarVersion = (& $candidateTar --version 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and $tarVersion -match 'bsdtar') {
-        $tar = $candidateTar
-        Write-Output ('Using optional 7z archive tool: ' + $tar + ' (' + $tarVersion + ')')
-    } else {
-        Write-Warning ('7z unavailable; keeping ZIP packages: ' + $candidateTar + ' (' + $tarVersion + ')')
-    }
-} catch {
-    Write-Warning ('7z unavailable; keeping ZIP packages: ' + $_.Exception.Message)
-}
+# ZIP is the supported Windows delivery format. Do not invoke tar/7z here.
 $baseName = [IO.Path]::GetFileNameWithoutExtension($source)
 $full7z = Join-Path $output ($baseName + '.7z')
 $guiZip = Join-Path $output ($baseName + '-GUI.zip')
@@ -154,35 +135,8 @@ try {
     } finally { $target.Dispose(); $targetFile.Dispose() }
 } finally { $archive.Dispose() }
 
-# @archive 将 ZIP 内的文件直接转封装为 7z，无需解压到磁盘。
-# 7z 失败只降级为 ZIP，不得阻断 Windows 正式包构建。
-if ($tar) {
-    try {
-        $fullOutput = & $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $full7z ('@' + $source) 2>&1
-        $fullExit = $LASTEXITCODE
-        if ($fullOutput) { $fullOutput | Write-Output }
-        if ($fullExit -ne 0) { throw ('exit ' + $fullExit + ': ' + ($fullOutput -join '; ')) }
-        Test-SevenZip -Path $full7z -ExpectedHashes $fullHashes
-        Write-Output ('Full 7z verified: ' + $full7z)
-    } catch {
-        Write-Warning ('Full 7z packaging failed; ZIP fallback retained (' + $_.Exception.Message + ')')
-        if (Test-Path -LiteralPath $full7z) { Remove-Item -LiteralPath $full7z -Force }
-    }
-
-    try {
-        $guiOutput = & $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $gui7z ('@' + $guiZip) 2>&1
-        $guiExit = $LASTEXITCODE
-        if ($guiOutput) { $guiOutput | Write-Output }
-        if ($guiExit -ne 0) { throw ('exit ' + $guiExit + ': ' + ($guiOutput -join '; ')) }
-        Test-SevenZip -Path $gui7z -ExpectedHashes $guiHashes
-        Write-Output ('GUI 7z verified: ' + $gui7z)
-    } catch {
-        Write-Warning ('GUI 7z packaging failed; GUI ZIP fallback retained (' + $_.Exception.Message + ')')
-        if (Test-Path -LiteralPath $gui7z) { Remove-Item -LiteralPath $gui7z -Force }
-    }
-} else {
-    Write-Warning '7z packaging skipped; complete ZIP and GUI ZIP are the supported fallback packages.'
-}
+# ZIP is the release format. 7z is intentionally not generated.
+Write-Output '7z packaging skipped; verified full ZIP and GUI ZIP are the release packages.'
 
 $packedGui = [IO.Compression.ZipFile]::OpenRead($guiZip)
 try {
@@ -194,7 +148,7 @@ try {
     }
 } finally { $packedGui.Dispose() }
 
-$packagePaths = @($source, $guiZip, $full7z, $gui7z) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+$packagePaths = @($source, $guiZip) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
 foreach ($path in $packagePaths) {
     [pscustomobject]@{
         Path = $path
