@@ -379,7 +379,11 @@ func (s *EngineStore) rotateIfNeeded(ctx context.Context, force bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.rotationMu.LockContext(ctx); err != nil {
+	// Bound background rotation's wait for a diagnostic/recovery operation.
+	// A caller deadline, when earlier, remains authoritative.
+	lockCtx, cancelLock := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelLock()
+	if err := s.rotationMu.LockContext(lockCtx); err != nil {
 		return err
 	}
 	defer s.rotationMu.Unlock()

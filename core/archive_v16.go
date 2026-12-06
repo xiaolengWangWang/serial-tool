@@ -188,7 +188,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			temp.Close()
 			return ArchiveManifest{}, err
 		}
-		src, err := os.Open(source)
+		src, err := openRegularFile(source)
 		if err != nil {
 			gz.Close()
 			temp.Close()
@@ -230,7 +230,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 	if err != nil {
 		return ArchiveManifest{}, err
 	}
-	verifyFile, err := os.Open(tempPath)
+	verifyFile, err := openRegularFile(tempPath)
 	if err != nil {
 		return ArchiveManifest{}, err
 	}
@@ -281,11 +281,9 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 		}
 	}
 	if err := publishFileNoReplace(manifestTempPath, archive+".manifest.json"); err != nil {
-		// Managed archive retries can verify an already published gzip
-		// and reconstruct the manifest.
-		if !recoverManifest {
-			_ = os.Remove(archive)
-		}
+		// Keep the already-published gzip. A later managed retry can
+		// verify it and reconstruct the missing manifest. Removing the path
+		// here could race with another process that has started recovery.
 		return ArchiveManifest{}, err
 	}
 	return manifest, nil
