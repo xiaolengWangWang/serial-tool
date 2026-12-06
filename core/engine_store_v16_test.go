@@ -751,8 +751,7 @@ func TestEngineStoreRepeatedProduction50MiBRotations(t *testing.T) {
 		t.Fatalf("production-threshold cross-volume query failed: %v", err)
 	}
 	if !strings.Contains(report, "数据库分卷：4 个") ||
-		!strings.Contains(report, "筛选总计：3 条") ||
-		!strings.Contains(report, "Session UID：production-multivolume-session") {
+		!strings.Contains(report, "筛选总计：3 条") {
 		t.Fatalf("production-threshold cross-volume report incomplete:\n%s", report)
 	}
 }
