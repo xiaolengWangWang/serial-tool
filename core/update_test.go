@@ -195,7 +195,8 @@ func TestCheckAndDownloadUseUpdateTransport(t *testing.T) {
 	}
 	updateTransport.CloseIdleConnections() // 让下载重新拨号,才能证明它也走这个 Transport
 	before := atomic.LoadInt32(&dials)
-	info := UpdateInfo{AssetURL: srv.URL + "/CommBox-0.9.2-Windows-x64.zip", AssetName: "CommBox-0.9.2-Windows-x64.zip"}
+	sum := sha256.Sum256(payload)
+	info := UpdateInfo{AssetURL: srv.URL + "/CommBox-0.9.2-Windows-x64.zip", AssetName: "CommBox-0.9.2-Windows-x64.zip", SHA256: hex.EncodeToString(sum[:])}
 	if _, err := downloadAsset(context.Background(), info, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
