@@ -145,7 +145,7 @@ func sameFailedBatchRecoveryEvent(a, b UnifiedEvent) bool {
 	return *a.RTTUS == *b.RTTUS
 }
 
-func reconcileFailedBatchEventsInVolume(ctx context.Context, db *sql.DB, events []UnifiedEvent, expected map[string]UnifiedEvent, existing map[string]string) error {
+func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, db *sql.DB, events []UnifiedEvent, expected map[string]UnifiedEvent, existing map[string]string) error {
 	for offset := 0; offset < len(events); offset += failedBatchRecoveryQueryChunk {
 		end := min(offset+failedBatchRecoveryQueryChunk, len(events))
 		chunk := events[offset:end]
@@ -195,9 +195,9 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, db *sql.DB, events 
 			}
 			if prior, ok := existing[got.EventUID]; ok {
 				rows.Close()
-				return fmt.Errorf("event_uid %s 同时存在于分卷 %s 和 %s", got.EventUID, prior, db.Driver())
+				return fmt.Errorf("event_uid %s 同时存在于分卷 %s 和 %s", got.EventUID, prior, volumeName)
 			}
-			existing[got.EventUID] = "present"
+			existing[got.EventUID] = volumeName
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -297,7 +297,7 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		if err != nil {
 			return result, fmt.Errorf("检查分卷 %s 中的事件 UID 失败：%w", filepath.Base(volumePath), err)
 		}
-		err = reconcileFailedBatchEventsInVolume(ctx, db, sidecar.Events, expected, existing)
+		err = reconcileFailedBatchEventsInVolume(ctx, filepath.Base(volumePath), db, sidecar.Events, expected, existing)
 		closeErr := db.Close()
 		if err != nil {
 			return result, fmt.Errorf("核对分卷 %s 中的失败批次事件失败：%w", filepath.Base(volumePath), err)
