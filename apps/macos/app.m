@@ -869,7 +869,8 @@ static NSString *humanBytes(long long n) {
     [analysisView addSubview:aiInput];
     NSButton *databaseButton = [NSButton buttonWithTitle:@"分析数据库…" target:self action:@selector(openDatabaseAnalysis:)];
     NSButton *diagnosticButton = [NSButton buttonWithTitle:@"导出诊断包…" target:self action:@selector(exportDiagnosticBundle:)];
-    NSStackView *analysisHeader = [NSStackView stackViewWithViews:@[localTitle, _analysisScope, _analysisStats, localButton, databaseButton, diagnosticButton, aiSep, aiTitle, _analysisAIStatus, aiButton, aiTools]];
+    NSButton *recoverButton = [NSButton buttonWithTitle:@"恢复失败批次…" target:self action:@selector(recoverFailedBatchSidecar:)];
+    NSStackView *analysisHeader = [NSStackView stackViewWithViews:@[localTitle, _analysisScope, _analysisStats, localButton, databaseButton, diagnosticButton, recoverButton, aiSep, aiTitle, _analysisAIStatus, aiButton, aiTools]];
     analysisHeader.orientation = NSUserInterfaceLayoutOrientationVertical;
     analysisHeader.alignment = NSLayoutAttributeLeading;
     analysisHeader.spacing = 10;
@@ -1517,6 +1518,62 @@ static NSString *humanBytes(long long n) {
                     unsigned long long size = [result[@"size_bytes"] unsignedLongLongValue];
                     NSArray *warnings = result[@"warnings"] ?: @[];
                     NSString *message = [NSString stringWithFormat:@"诊断包已导出\n路径：%@\n大小：%.2f MiB\n分卷：%@ 个\n失败批次：%@ 个\n警告：%@ 项\n\n诊断包不包含原始通信载荷、设备目标地址或凭据。", path, (double)size / (1024.0 * 1024.0), result[@"volume_count"] ?: @0, result[@"failed_batch_count"] ?: @0, @(warnings.count)];
+                    [self showAnalysisText:message];
+                }
+                [path release];
+            });
+        });
+    }];
+}
+
+
+- (void)recoverFailedBatchSidecar:(id)sender {
+    if (_databaseBusy) { [self alert:@"数据库分析或诊断包导出正在进行，请稍候。"]; return; }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"选择 CommBox 失败批次文件";
+    panel.message = @"选择当前 SQLite 数据目录中的 commbox-failed-batch-*.json 文件。";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    panel.allowedFileTypes = @[@"json"];
+    char *dirRaw = GoDatabaseInfo();
+    NSString *dataDir = [NSString stringWithUTF8String:dirRaw ?: ""];
+    free(dirRaw);
+    if (dataDir.length) panel.directoryURL = [NSURL fileURLWithPath:dataDir isDirectory:YES];
+    [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSString *path = [panel.URL.path copy];
+        NSAlert *confirm = [[[NSAlert alloc] init] autorelease];
+        confirm.alertStyle = NSAlertStyleWarning;
+        confirm.messageText = @"确认恢复失败批次？";
+        confirm.informativeText = @"恢复前会校验完整分卷链，并在所有分卷中核对 event_uid。已提交且内容一致的事件会跳过，只补入缺失事件；不会盲目重放，原始 sidecar 会保留用于审计。";
+        [confirm addButtonWithTitle:@"恢复"];
+        [confirm addButtonWithTitle:@"取消"];
+        if ([confirm runModal] != NSAlertFirstButtonReturn) { [path release]; return; }
+
+        _databaseBusy = YES;
+        [self showAnalysisText:@"正在校验分卷链并恢复失败批次……\n只补入全卷核对后确认缺失的事件。"];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            char *raw = GoRecoverFailedBatchSidecar((char *)path.UTF8String);
+            NSString *json = [[NSString alloc] initWithUTF8String:raw ?: "{\"error\":\"失败批次恢复失败\"}"];
+            free(raw);
+            NSDictionary *result = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (![result isKindOfClass:[NSDictionary class]]) result = @{@"error": @"失败批次恢复返回结果无效"};
+            [json release];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                _databaseBusy = NO;
+                NSString *error = result[@"error"];
+                if (error.length) {
+                    [self alert:[@"失败批次恢复未完成：" stringByAppendingString:error]];
+                    [self showAnalysisText:@"失败批次恢复未完成。原始 sidecar 已保留，可以排查后重试。"];
+                } else {
+                    NSDictionary *recovery = result[@"result"] ?: @{};
+                    NSString *message = [NSString stringWithFormat:
+                        @"失败批次恢复完成\n总事件：%@ 条\n已核对存在：%@ 条\n本次补入：%@ 条\n目标分卷：%@\n\n原始 sidecar 已保留。重复执行会先核对 event_uid，不会重复累计。",
+                        recovery[@"total_events"] ?: @0,
+                        recovery[@"already_present_events"] ?: @0,
+                        recovery[@"recovered_events"] ?: @0,
+                        recovery[@"target_volume_id"] ?: @"未知"];
                     [self showAnalysisText:message];
                 }
                 [path release];
