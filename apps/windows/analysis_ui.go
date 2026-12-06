@@ -263,7 +263,9 @@ func (w *analysisWindow) recoverFailedBatch() {
 	w.run.SetEnabled(false)
 	w.chat.status.SetText("正在校验分卷链并恢复失败批次…")
 	go func(path string) {
-		result, recoverErr := w.app.engine.RecoverFailedBatchSidecar(context.Background(), path)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		result, recoverErr := w.app.engine.RecoverFailedBatchSidecar(ctx, path)
 		w.app.mw.Synchronize(func() {
 			if w.dlg.IsDisposed() {
 				return
