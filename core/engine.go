@@ -67,7 +67,7 @@ type Engine struct {
 	serialEndpoint    string
 	serialWrite       sync.Mutex
 	networkWrite      sync.Mutex
-	store             *Store
+	store             *EngineStore
 	onData            func(string, []byte)
 	onPacket          func(Packet)
 	onLog             func(string)
@@ -225,7 +225,7 @@ func (e *Engine) storeSentPacket(packet Packet) {
 }
 
 func New(dataDir string, onData func(string, []byte), onLog func(string)) (*Engine, error) {
-	store, err := OpenStore(dataDir)
+	store, err := OpenEngineStore(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +278,13 @@ func (e *Engine) RecentSessions(limit int) ([]SessionInfo, error) {
 
 func (e *Engine) DataDir() string { return e.store.Dir() }
 
+// GetSetting and SetSetting store application preferences outside the event database.
+// The v2 settings file is independent; legacy SQLite capture databases are never opened.
+func (e *Engine) GetSetting(key string) string { return e.store.GetSetting(key) }
+
+func (e *Engine) SetSetting(key, value string) error { return e.store.SetSetting(key, value) }
+
+
 func normalizeHTTPURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -309,7 +316,10 @@ func (e *Engine) connectHTTP(cfg Config) error {
 	}
 	e.Unlock()
 	if err := e.store.StartSession(string(cfg.Mode), url, ""); err != nil {
-		e.emitLog("SQLite 会话写入失败: " + err.Error())
+		e.Lock()
+		e.httpURL, e.httpClient = "", nil
+		e.Unlock()
+		return fmt.Errorf("SQLite 会话创建失败: %w", err)
 	}
 	atomic.StoreInt64(&e.startedAt, time.Now().UnixNano())
 	atomic.StoreInt32(&e.state, int32(StateConnected))
@@ -625,7 +635,9 @@ func (e *Engine) Connect(cfg Config) (connectErr error) {
 		e.emitLog(note)
 	}
 	if err := e.store.StartSession(string(cfg.Mode), endpoint, parameters); err != nil {
-		e.emitLog("SQLite 会话写入失败: " + err.Error())
+		atomic.StoreInt32(&e.state, int32(StateDisconnected))
+		e.Disconnect()
+		return fmt.Errorf("SQLite 会话创建失败: %w", err)
 	}
 	atomic.StoreInt64(&e.startedAt, time.Now().UnixNano())
 	atomic.StoreInt32(&e.state, int32(StateConnected))
@@ -722,7 +734,9 @@ func (e *Engine) Disconnect() {
 func (e *Engine) Close() {
 	e.Disconnect()
 	e.removeAllVirtualSerials()
-	e.store.Close()
+	if err := e.store.Close(); err != nil {
+		e.emitLog("SQLite Recorder 关闭异常: " + err.Error())
+	}
 }
 
 func ParseData(input string, asHex bool, eol string) ([]byte, error) {

@@ -127,3 +127,24 @@ func TestEventSchemaRejectsOrphanEvents(t *testing.T) {
 		t.Fatal("orphan event insert succeeded")
 	}
 }
+
+func TestInformationalSystemEventsDoNotCountAsErrors(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	if err := Migrate(ctx, db); err != nil { t.Fatal(err) }
+	result, err := db.Exec(`INSERT INTO sessions(session_uid, protocol, transport, target, started_at)
+		VALUES ('info-session', 'tcp', 'TCP', '127.0.0.1:502', 1796472000000)`)
+	if err != nil { t.Fatal(err) }
+	sessionID, err := result.LastInsertId()
+	if err != nil { t.Fatal(err) }
+	if _, err := db.Exec(`INSERT INTO events(event_uid, session_id, direction, event_type, status, created_at, summary)
+		VALUES ('info-event', ?, 'SYS', 'DISCONNECT', 'INFO', 1796472000100, 'peer closed connection')`, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	var errors int
+	if err := db.QueryRow(`SELECT error_count FROM sessions WHERE id=?`, sessionID).Scan(&errors); err != nil { t.Fatal(err) }
+	if errors != 0 { t.Fatalf("informational event counted as error: %d", errors) }
+	var recentErrors int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM v_recent_errors`).Scan(&recentErrors); err != nil { t.Fatal(err) }
+	if recentErrors != 0 { t.Fatalf("informational event appeared in recent errors: %d", recentErrors) }
+}

@@ -1,0 +1,165 @@
+package core
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func openEngineStoreForTest(t *testing.T) *EngineStore {
+	t.Helper()
+	store, err := OpenEngineStore(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil { t.Errorf("close EngineStore: %v", err) }
+	})
+	return store
+}
+
+func TestEngineStoreWritesUnifiedEventsAndSessionStats(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	store.SetCaptureKey("tcp-session-uid")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:502", "protocol=TCP,role=客户端"); err != nil { t.Fatal(err) }
+	at := time.UnixMilli(1796472000100)
+	if err := store.Record(Packet{
+		ID: "packet-tx-1", SessionKey: "tcp-session-uid", Timestamp: at,
+		Direction: "TX", Transport: "TCP", ConnectionID: "tcp-conn-1",
+		Endpoint: "127.0.0.1:502", Source: "发送", Leg: "network", Data: []byte{1,3,0,0,0,2},
+	}); err != nil { t.Fatal(err) }
+	if err := store.Record(Packet{
+		ID: "packet-rx-1", SessionKey: "tcp-session-uid", Timestamp: at.Add(time.Millisecond),
+		Direction: "RX", Transport: "TCP", ConnectionID: "tcp-conn-1",
+		Endpoint: "127.0.0.1:502", Source: "TCP 127.0.0.1:502", Leg: "network", Data: []byte{1,3,4,0,1,0,2},
+	}); err != nil { t.Fatal(err) }
+	if err := store.Record(Packet{
+		ID: "packet-disconnect-1", SessionKey: "tcp-session-uid", Timestamp: at.Add(2*time.Millisecond),
+		Direction: "EVENT", Source: "断开", Data: []byte("对端正常关闭"),
+	}); err != nil { t.Fatal(err) }
+	store.EndSession()
+	path := store.Path()
+	if err := store.Close(); err != nil { t.Fatal(err) }
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	var total, txCount, rxCount, errors int
+	var protocol, state string
+	if err := db.QueryRow(`SELECT event_count, tx_count, rx_count, error_count, protocol, state
+		FROM sessions WHERE session_uid='tcp-session-uid'`).Scan(&total,&txCount,&rxCount,&errors,&protocol,&state); err != nil { t.Fatal(err) }
+	if total != 4 || txCount != 1 || rxCount != 1 || errors != 0 || protocol != "tcp" || state != "CLOSED" {
+		t.Fatalf("session stats events=%d tx=%d rx=%d errors=%d protocol=%s state=%s", total,txCount,rxCount,errors,protocol,state)
+	}
+	rows, err := db.Query(`SELECT e.direction,e.event_type,e.status,e.payload_len,p.raw_bytes
+		FROM events e JOIN sessions s ON s.id=e.session_id
+		JOIN event_payloads p ON p.event_id=e.id
+		WHERE s.session_uid='tcp-session-uid' ORDER BY e.id`)
+	if err != nil { t.Fatal(err) }
+	defer rows.Close()
+	type gotEvent struct { direction,eventType,status string; size int; payload []byte }
+	var got []gotEvent
+	for rows.Next() {
+		var e gotEvent
+		if err := rows.Scan(&e.direction,&e.eventType,&e.status,&e.size,&e.payload); err != nil { t.Fatal(err) }
+		got = append(got,e)
+	}
+	if err := rows.Err(); err != nil { t.Fatal(err) }
+	want := []gotEvent{
+		{direction:"SYS",eventType:"CONNECT",status:"INFO",size:0,payload:[]byte{}},
+		{direction:"TX",eventType:"FRAME",status:"SUCCESS",size:6,payload:[]byte{1,3,0,0,0,2}},
+		{direction:"RX",eventType:"FRAME",status:"SUCCESS",size:7,payload:[]byte{1,3,4,0,1,0,2}},
+		{direction:"SYS",eventType:"DISCONNECT",status:"INFO",size:18,payload:[]byte("对端正常关闭")},
+	}
+	if len(got) != len(want) { t.Fatalf("event count = %d, want %d: %+v",len(got),len(want),got) }
+	for i := range want {
+		if got[i].direction != want[i].direction || got[i].eventType != want[i].eventType ||
+			got[i].status != want[i].status || got[i].size != want[i].size || string(got[i].payload) != string(want[i].payload) {
+			t.Fatalf("event %d = %+v, want %+v",i,got[i],want[i])
+		}
+	}
+}
+
+func TestEngineStoreMapsHTTPRequestAndResponse(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	store.SetCaptureKey("http-session-uid")
+	if err := store.StartSession(string(ModeHTTPClient), "https://example.invalid/api", ""); err != nil { t.Fatal(err) }
+	at := time.Now().UTC()
+	for _, packet := range []Packet{
+		{ID:"http-request",SessionKey:"http-session-uid",Timestamp:at,Direction:"TX",Source:"发送",Data:[]byte("GET /api")},
+		{ID:"http-response",SessionKey:"http-session-uid",Timestamp:at.Add(time.Millisecond),Direction:"RX",Source:"HTTP https://example.invalid/api",Data:[]byte("200 OK")},
+	} {
+		if err := store.Record(packet); err != nil { t.Fatal(err) }
+	}
+	store.EndSession()
+	path := store.Path()
+	if err := store.Close(); err != nil { t.Fatal(err) }
+	db, err := sql.Open("sqlite",path); if err != nil { t.Fatal(err) }; defer db.Close()
+	rows, err := db.Query(`SELECT e.direction,e.event_type FROM events e JOIN sessions s ON s.id=e.session_id WHERE s.session_uid='http-session-uid' ORDER BY e.id`)
+	if err != nil { t.Fatal(err) }; defer rows.Close()
+	var pairs []string
+	for rows.Next() { var d,typ string; if err:=rows.Scan(&d,&typ);err!=nil{t.Fatal(err)}; pairs=append(pairs,d+":"+typ) }
+	if len(pairs)!=3 || pairs[0]!="SYS:CONNECT" || pairs[1]!="TX:HTTP_REQUEST" || pairs[2]!="RX:HTTP_RESPONSE" {
+		t.Fatalf("HTTP event mapping = %v",pairs)
+	}
+}
+
+func TestEngineStoreVirtualSerialBackgroundSession(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	handle, err := store.NewSession("虚拟串口","127.0.0.1:9000","")
+	if err != nil { t.Fatal(err) }
+	if err := store.ReceivedForSession(handle,"虚拟串口 #1 发送",[]byte{0x01,0x02}); err != nil { t.Fatal(err) }
+	if err := store.ReceivedForSession(handle,"虚拟串口 #1 接收",[]byte{0x03,0x04}); err != nil { t.Fatal(err) }
+	store.EndSessionID(handle)
+	path := store.Path()
+	if err := store.Close(); err != nil { t.Fatal(err) }
+	db, err := sql.Open("sqlite",path); if err != nil { t.Fatal(err) }; defer db.Close()
+	var protocol, state string
+	var txCount, rxCount int
+	if err := db.QueryRow(`SELECT protocol,state,tx_count,rx_count FROM sessions WHERE target='127.0.0.1:9000'`).Scan(&protocol,&state,&txCount,&rxCount); err != nil { t.Fatal(err) }
+	if protocol!="tcp" || state!="CLOSED" || txCount!=1 || rxCount!=1 {
+		t.Fatalf("virtual serial session protocol=%s state=%s tx=%d rx=%d",protocol,state,txCount,rxCount)
+	}
+}
+
+func TestEngineUsesV2DatabaseAndLeavesLegacyCaptureDatabaseUntouched(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir,"serial-data-20261206-001.sqlite3")
+	legacy, err := sql.Open("sqlite",legacyPath)
+	if err != nil { t.Fatal(err) }
+	if _,err:=legacy.Exec(`
+		CREATE TABLE sessions(id INTEGER PRIMARY KEY, started_at TEXT, ended_at TEXT, mode TEXT, endpoint TEXT, parameters TEXT);
+		CREATE TABLE received_data(id INTEGER PRIMARY KEY, session_id INTEGER, received_at TEXT, source TEXT, size_bytes INTEGER, raw_data BLOB);
+		INSERT INTO sessions VALUES(1,'2026-12-06T00:00:00Z',NULL,'串口','COM9','baud=9600');
+		INSERT INTO received_data VALUES(1,1,'2026-12-06T00:00:01Z','RX',2,x'0102');
+	`);err!=nil{t.Fatal(err)}
+	if err:=legacy.Close();err!=nil{t.Fatal(err)}
+	before,err:=os.ReadFile(legacyPath);if err!=nil{t.Fatal(err)}
+
+	engine,err:=New(dir,nil,nil)
+	if err!=nil{t.Fatal(err)}
+	engine.Close()
+	newPath:=filepath.Join(dir,engineVolumeFilename)
+	if _,err:=os.Stat(newPath);err!=nil{t.Fatalf("new v2 event volume was not created: %v",err)}
+	after,err:=os.ReadFile(legacyPath);if err!=nil{t.Fatal(err)}
+	if string(before)!=string(after){t.Fatal("legacy capture database was modified by the new Engine")}
+	if _,err:=os.Stat(filepath.Join(dir,"commbox-settings-v2.json"));err==nil {
+		// Settings file is created only when a setting is changed.
+		t.Fatal("empty settings file should not be created during startup")
+	}
+}
+
+func TestEngineStoreSettingsUseSeparateVersionedJSON(t *testing.T) {
+	store:=openEngineStoreForTest(t)
+	if err:=store.SetSetting("deepseek.model","test-model");err!=nil{t.Fatal(err)}
+	path:=filepath.Join(store.Dir(),engineSettingsName)
+	if err:=store.Close();err!=nil{t.Fatal(err)}
+	data,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+	if len(data)==0{t.Fatal("settings JSON is empty")}
+	if _,err:=os.Stat(filepath.Join(filepath.Dir(path),"commbox-settings.sqlite3"));!os.IsNotExist(err){
+		t.Fatal("new EngineStore must not open or create the legacy settings database")
+	}
+	reopened,err:=OpenEngineStore(filepath.Dir(path));if err!=nil{t.Fatal(err)}
+	defer reopened.Close()
+	if got:=reopened.GetSetting("deepseek.model");got!="test-model"{t.Fatalf("setting = %q",got)}
+}

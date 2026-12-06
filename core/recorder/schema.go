@@ -115,7 +115,7 @@ var schemaDDL = []string{
 	`CREATE INDEX idx_events_session_id ON events(session_id, id DESC)`,
 	`CREATE INDEX idx_events_created_id ON events(created_at DESC, id DESC)`,
 	`CREATE INDEX idx_events_session_request ON events(session_id, request_id) WHERE request_id IS NOT NULL`,
-	`CREATE INDEX idx_events_session_error ON events(session_id, id DESC) WHERE status != 'SUCCESS'`,
+	`CREATE INDEX idx_events_session_error ON events(session_id, id DESC) WHERE status IN ('ERROR','TIMEOUT','FAILED','REJECTED')`,
 	`CREATE INDEX idx_events_session_direction ON events(session_id, direction, id DESC)`,
 	`CREATE INDEX idx_events_connection ON events(session_id, connection_id, id DESC) WHERE connection_id != ''`,
 	`CREATE VIRTUAL TABLE events_fts USING fts5(
@@ -137,7 +137,7 @@ var schemaDDL = []string{
 	`CREATE TRIGGER trg_events_session_stats AFTER INSERT ON events BEGIN
 		UPDATE sessions SET
 			event_count = event_count + 1,
-			error_count = error_count + CASE WHEN new.status != 'SUCCESS' THEN 1 ELSE 0 END,
+			error_count = error_count + CASE WHEN new.status IN ('ERROR','TIMEOUT','FAILED','REJECTED') THEN 1 ELSE 0 END,
 			tx_count = tx_count + CASE WHEN new.direction = 'TX' THEN 1 ELSE 0 END,
 			rx_count = rx_count + CASE WHEN new.direction = 'RX' THEN 1 ELSE 0 END,
 			tx_bytes = tx_bytes + CASE WHEN new.direction = 'TX' THEN new.payload_len ELSE 0 END,
@@ -182,7 +182,7 @@ var schemaDDL = []string{
 			e.direction, e.event_type, e.status, e.rtt_us, e.summary, e.request_id
 		FROM events e
 		JOIN sessions s ON s.id = e.session_id
-		WHERE e.status != 'SUCCESS'
+		WHERE e.status IN ('ERROR','TIMEOUT','FAILED','REJECTED')
 		ORDER BY e.id DESC
 		LIMIT 500`,
 }
