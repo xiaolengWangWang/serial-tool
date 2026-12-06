@@ -6,9 +6,9 @@
 - 产品版本：CommBox 0.11.10 / VirtualCOM 当前安装包版本
 - SQLite 规范：v1.6.0，内部 Schema v2
 - 最新产品代码提交：`b411a527aff57496032a25b03343d84b1127fd5b`
-- 最新完整 SQLite CI：[47612663938 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663938)
-- 最新五平台构建：[47612663905 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663905)
-- macOS Race + vet 全量 CI：[47613063542 — 运行中](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613063542)
+- 最新完整 SQLite CI：[47613602335 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602335)
+- 最新五平台构建：[47613602337 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602337)
+- macOS Race、Go Vet、Bridge 和 GUI layout smoke test：全部通过
 - PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
 
 ## 1. SQLite v1.6.0 自动化验收
@@ -19,7 +19,7 @@
 | Linux `go test -race -count=1 -timeout=10m ./...` | 通过 |
 | Linux `go vet ./...` | 通过 |
 | `go mod tidy -diff` | 通过 |
-| macOS desktop bridge 编译 | 通过 |
+| macOS Race、Go Vet、desktop bridge 和 GUI layout smoke test | 通过 |
 | 生产 50 MiB 阈值自动切卷 | 通过 |
 | 13 卷 / 12 次连续切卷及跨卷查询 | 通过 |
 | 诊断导出期间并发写入 | 通过 |
@@ -77,7 +77,7 @@ Windows 数据库管理窗口和 macOS 分析中心已增加“恢复失败批�
 
 ### EPYC 7763 Runner
 
-CI：`47612448520`，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
+CI：`47612448520`，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。五次端到端中位数 22,372 events/s。
 
 | 测试 | 五次结果 | 中位数 |
 | --- | --- | ---: |
@@ -87,18 +87,28 @@ CI：`47612448520`，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
 
 UID 微基准约 50.6～51.6 ns/op，32 B/op，1 alloc/op。20 秒 Profile 的端到端吞吐为 22,406 events/s。
 
+### EPYC 9V74 Runner
+
+CI：`47613063542`。
+
+- Recorder 端到端：24,633 / 24,743 / 24,645 / 24,762 / 24,753 events/s。
+- 中位数：24,743 events/s。
+- SQLite 100 条批量事务中位数：23,623 events/s。
+- UID 微基准中位数：48.15 ns/op。
+
 ### Intel Xeon 6975P Runner
 
-最新 CI：`47612663938`。
+最新 CI：`47613602335`。
 
-- Recorder 端到端：37,938 / 34,732 / 38,269 / 38,292 / 38,302 events/s。
-- 中位数：38,269 events/s。
-- SQLite 100 条批量事务中位数：38,981 events/s。
-- UID 微基准：35.52 / 35.57 / 36.39 ns/op，中位数 35.57 ns/op。
+- Recorder 端到端：37,592 / 36,848 / 33,958 / 37,497 / 37,516 events/s。
+- 中位数：37,497 events/s。
+- SQLite 100 条批量事务中位数：38,312 events/s。
+- UID 微基准：35.86 / 35.96 / 36.92 ns/op，中位数 35.96 ns/op。
+- 并发 UID 微基准：1 / 4 / 16 CPU 下约 38.9 / 69.6 / 108.1 ns/op。
 
-**性能结论：** 多行 SQL 和进程序列 UID 优化后，EPYC 7763 与 Intel Xeon 6975P 两种 CPU 型号的五次 CI 样本均超过 10,000 events/s。EPYC 7763 同型号旧基线为 7,418 events/s，新结果为 22,372 events/s，约 3 倍。由于 Runner 不是同一物理实例，该倍数不作为严格同机 A/B 结论。现场硬件仍需复测。
+**性能结论：** 多行 SQL 和进程序列 UID 优化后，EPYC 7763、EPYC 9V74 与 Intel Xeon 6975P 三种 CPU 型号的五次 CI 样本均超过 10,000 events/s。EPYC 7763 同型号旧基线为 7,418 events/s，新结果为 22,372 events/s，约 3 倍。由于 Runner 不是同一物理实例，该倍数不作为严格同机 A/B 结论。现场硬件仍需复测。
 
-UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 5.96%，此前约为 25%。没有通过降低 SQLite 同步级别、事务原子性或持久性来提高吞吐。
+UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%，此前约为 25%。并发 UID 生成在 16 CPU 下约 108 ns/op。没有通过降低 SQLite 同步级别、事务原子性或持久性来提高吞吐。
 
 ## 4. 五平台构建与安装包验收
 
