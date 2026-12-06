@@ -203,3 +203,8 @@ foreach ($path in $packagePaths) {
         SHA256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 }
+
+# Native 7z commands may return a non-zero code even though the optional failure was handled.
+# Reset the process result only after mandatory ZIP creation and SHA256 verification succeeded.
+$global:LASTEXITCODE = 0
+exit 0
