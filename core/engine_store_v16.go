@@ -270,6 +270,12 @@ func (s *EngineStore) endSessionLocked(uid string) error {
 	if uid == "" {
 		return nil
 	}
+	if _, exists := s.sessions[uid]; !exists {
+		if s.currentSession == uid {
+			s.currentSession = ""
+		}
+		return nil
+	}
 	if err := s.db.EndSession(context.Background(), uid, time.Now().UTC().UnixMilli()); err != nil {
 		return err
 	}

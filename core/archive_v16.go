@@ -21,6 +21,14 @@ const DefaultArchiveRestoreLimit int64 = 1 << 30
 const maxArchiveRestoreOverhead int64 = 1 << 20
 const maxInt64Value int64 = 1<<63 - 1
 
+func isSHA256Hex(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 type ArchiveManifest struct {
 	FormatVersion  int    `json:"format_version"`
 	Compression    string `json:"compression"`

@@ -143,12 +143,17 @@ func archiveSealedVolume(ctx context.Context, dir, source string) error {
 		if err != nil {
 			return fmt.Errorf("读取归档源分卷元数据失败：%w", err)
 		}
+		sourceInfo, err := os.Stat(source)
+		if err != nil {
+			return fmt.Errorf("读取归档源文件信息失败：%w", err)
+		}
 		if (volume.meta.State != "SEALED" && volume.meta.State != "ARCHIVED") ||
 			manifest.FormatVersion != 2 || manifest.Compression != "gzip" ||
 			manifest.SchemaVersion != UnifiedSchemaVersion ||
 			manifest.StoreUID != volume.meta.StoreUID || manifest.VolumeID != volume.meta.VolumeID ||
 			manifest.VolumeSequence != volume.meta.Sequence || manifest.SourceBytes <= 0 ||
-			manifest.SourceSHA256 == "" || manifest.ArchiveSHA256 == "" || manifest.CreatedAt <= 0 {
+			manifest.SourceBytes != sourceInfo.Size() ||
+			!isSHA256Hex(manifest.SourceSHA256) || !isSHA256Hex(manifest.ArchiveSHA256) || manifest.CreatedAt <= 0 {
 			return errors.New("归档清单与源分卷元数据不一致或字段无效")
 		}
 		// Full gzip/hash verification is performed during restore. Avoid

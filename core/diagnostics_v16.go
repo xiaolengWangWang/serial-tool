@@ -115,7 +115,11 @@ func redactDiagnosticPath(message, dir string) string {
 	if err != nil {
 		root = filepath.Clean(dir)
 	}
-	for _, candidate := range []string{root, filepath.ToSlash(root)} {
+	candidates := []string{root, filepath.ToSlash(root)}
+	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil && resolved != root {
+		candidates = append(candidates, resolved, filepath.ToSlash(resolved))
+	}
+	for _, candidate := range candidates {
 		if candidate != "" {
 			message = strings.ReplaceAll(message, candidate, "<data-dir>")
 		}
