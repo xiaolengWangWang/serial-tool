@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/sqlite-unified-v1.6.0-implementation
+      - 'release/**'
   workflow_dispatch:
     inputs:
       scope:
@@ -105,7 +106,7 @@ jobs:
           path: build/release/*
           if-no-files-found: error
   race:
-    if: inputs.publish
+    if: inputs.publish || startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
