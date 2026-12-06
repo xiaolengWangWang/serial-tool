@@ -497,6 +497,136 @@ func TestWriteFailedBatchSidecarRefusesToOverwriteExistingFile(t *testing.T) {
 }
 
 
+func TestEngineStoreCloseCanRetryAfterRecorderTimeout(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	release := make(chan struct{})
+	released := false
+	releaseWriter := func() {
+		if !released {
+			close(release)
+			released = true
+		}
+	}
+	t.Cleanup(func() {
+		releaseWriter()
+		if !closed {
+			_ = store.Close()
+		}
+	})
+
+	if err := store.recorder.Close(context.Background()); err != nil {
+		t.Fatalf("close initial idle Recorder: %v", err)
+	}
+	writeStarted := make(chan struct{}, 1)
+	store.recorder = newUnifiedRecorder(func(ctx context.Context, batch []UnifiedEvent) error {
+		select {
+		case writeStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+
+	store.SetCaptureKey("retry-close-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5511", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Recorder did not start the injected blocked write")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	closeErr := store.closeWithContext(ctx)
+	cancel()
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "超时") {
+		t.Fatalf("first close error = %v, want a timeout", closeErr)
+	}
+	if store.closeComplete {
+		t.Fatal("timed-out close marked the EngineStore complete")
+	}
+	if _, err := os.Stat(store.lease.Name()); err != nil {
+		t.Fatalf("Lease was released after a timed-out Recorder drain: %v", err)
+	}
+	if err := store.db.WithRead(context.Background(), func(tx *sql.Tx) error {
+		var state string
+		return tx.QueryRow("SELECT state FROM volume_meta WHERE singleton=1").Scan(&state)
+	}); err != nil {
+		t.Fatalf("database was closed after a timed-out Recorder drain: %v", err)
+	}
+
+	releaseWriter()
+	select {
+	case <-store.recorder.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Recorder did not finish after the blocked write was released")
+	}
+	if err := store.closeWithContext(context.Background()); err != nil {
+		t.Fatalf("second close did not complete: %v", err)
+	}
+	closed = true
+	if !store.closeComplete {
+		t.Fatal("successful retry did not mark the EngineStore closed")
+	}
+	if _, err := os.Stat(store.lease.Name()); !os.IsNotExist(err) {
+		t.Fatalf("Lease remains after successful retry: %v", err)
+	}
+}
+
+func TestWriteFailedBatchSidecarEnforcesByteLimitAndCleansTemp(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestUnifiedDB(t, filepath.Join(dir, "sidecar-limit-source.sqlite3"))
+	defer db.Close()
+
+	const createdAt int64 = 1796472000123
+	events := []UnifiedEvent{failedBatchRecoveryTestEvent("sidecar-limit-event", "TX", createdAt)}
+	name := "commbox-failed-batch-1796472000123.json"
+	path := filepath.Join(dir, name)
+	tempPath := path + ".tmp"
+
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, 1); err == nil {
+		t.Fatal("sidecar writer accepted an event beyond the injected one-byte limit")
+	}
+	for _, candidate := range []string{path, tempPath} {
+		if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+			t.Fatalf("over-limit write left a published or temporary file %s: %v", candidate, err)
+		}
+	}
+
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, 1<<20); err != nil {
+		t.Fatalf("write sidecar to determine exact encoded size: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactSize := info.Size()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, exactSize); err != nil {
+		t.Fatalf("sidecar exactly at byte limit was rejected: %v", err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != exactSize {
+		t.Fatalf("sidecar size = %d, want exact limit %d", info.Size(), exactSize)
+	}
+}
+
+
 // TestEngineStoreLongRunningMultiVolumeQueryContinuity exercises repeated real
 // rotations and verifies that the database analyzer can query every volume as
 // one chronological event stream without losing session identity or payloads.
