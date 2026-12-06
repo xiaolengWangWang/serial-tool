@@ -362,10 +362,18 @@ func verifySQLiteArchivePair(ctx context.Context, sourcePath, archivePath string
 		return manifest, fmt.Errorf("gzip 归档超过大小上限 %d 字节", maxArchiveBytes)
 	}
 	archiveHash := sha256.New()
-	archiveSize, archiveErr := copyWithContext(ctx, archiveHash, archiveFile)
+	var archiveReader io.Reader = archiveFile
+	if maxArchiveBytes < maxInt64Value {
+		archiveReader = io.LimitReader(archiveFile, maxArchiveBytes+1)
+	}
+	archiveSize, archiveErr := copyWithContext(ctx, archiveHash, archiveReader)
 	if archiveErr != nil {
 		archiveFile.Close()
 		return manifest, archiveErr
+	}
+	if archiveSize != archiveInfo.Size() || archiveSize > maxArchiveBytes {
+		archiveFile.Close()
+		return manifest, errors.New("gzip 归档在校验期间发生大小变化或超过上限")
 	}
 	if hex.EncodeToString(archiveHash.Sum(nil)) != manifest.ArchiveSHA256 {
 		archiveFile.Close()
@@ -391,7 +399,6 @@ func verifySQLiteArchivePair(ctx context.Context, sourcePath, archivePath string
 		hex.EncodeToString(uncompressedHash.Sum(nil)) != manifest.SourceSHA256 {
 		return manifest, errors.New("gzip 解压内容与源分卷或清单不一致")
 	}
-	_ = archiveSize
 	return manifest, nil
 }
 

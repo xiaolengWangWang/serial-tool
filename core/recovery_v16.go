@@ -157,7 +157,7 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 		}
 		query := `SELECT e.event_uid,s.session_uid,s.protocol,s.target,s.config_json,s.started_at,
 			COALESCE(e.request_id,''),e.direction,e.event_type,e.status,e.transport,e.connection_id,
-			e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json,p.raw_bytes
+			e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json,p.event_id,p.raw_bytes
 			FROM events e JOIN sessions s ON s.id=e.session_id
 			LEFT JOIN event_payloads p ON p.event_id=e.id
 			WHERE e.event_uid IN (` + placeholders + `) ORDER BY e.event_uid`
@@ -169,10 +169,11 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 			var got UnifiedEvent
 			var rtt sql.NullInt64
 			var payloadLength int
+			var payloadEventID sql.NullInt64
 			if err := rows.Scan(
 				&got.EventUID, &got.SessionUID, &got.Protocol, &got.Target, &got.ConfigJSON, &got.StartedAt,
 				&got.RequestID, &got.Direction, &got.EventType, &got.Status, &got.Transport, &got.ConnectionID,
-				&got.Endpoint, &got.Leg, &got.CreatedAt, &rtt, &payloadLength, &got.Summary, &got.MetaJSON, &got.Payload,
+				&got.Endpoint, &got.Leg, &got.CreatedAt, &rtt, &payloadLength, &got.Summary, &got.MetaJSON, &payloadEventID, &got.Payload,
 			); err != nil {
 				rows.Close()
 				return err
@@ -180,6 +181,10 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 			if rtt.Valid {
 				value := rtt.Int64
 				got.RTTUS = &value
+			}
+			if !payloadEventID.Valid {
+				rows.Close()
+				return fmt.Errorf("事件 %s 缺少 event_payloads 原始载荷记录", got.EventUID)
 			}
 			if payloadLength != len(got.Payload) {
 				rows.Close()

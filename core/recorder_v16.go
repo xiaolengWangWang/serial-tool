@@ -161,7 +161,7 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 	}
 	defer sessionInsertStmt.Close()
 	sessionSelectStmt, err := tx.PrepareContext(ctx,
-		"SELECT id, protocol, transport, target, started_at FROM sessions WHERE session_uid = ?")
+		"SELECT id, protocol, transport, target, config_json, started_at FROM sessions WHERE session_uid = ?")
 	if err != nil {
 		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话查询语句失败：%w", err)}
 	}
@@ -171,7 +171,9 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 	sessionMetadata := make(map[string]UnifiedEvent)
 	for _, event := range batch {
 		if prior, ok := sessionMetadata[event.SessionUID]; ok {
-			if prior.Protocol != event.Protocol || prior.Transport != event.Transport || prior.Target != event.Target || prior.StartedAt != event.StartedAt {
+			if prior.Protocol != event.Protocol || prior.Transport != event.Transport ||
+				prior.Target != event.Target || normalizedSessionConfigJSON(prior.ConfigJSON) != normalizedSessionConfigJSON(event.ConfigJSON) ||
+				prior.StartedAt != event.StartedAt {
 				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("同一 session_uid %s 携带了不一致的会话元数据", event.SessionUID)}
 			}
 		} else {
@@ -190,14 +192,15 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
 		}
 		var sessionID int64
-		var existingProtocol, existingTransport, existingTarget string
+		var existingProtocol, existingTransport, existingTarget, existingConfigJSON string
 		var existingStartedAt int64
 		if err = sessionSelectStmt.QueryRowContext(ctx, event.SessionUID).
-			Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingStartedAt); err != nil {
+			Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingConfigJSON, &existingStartedAt); err != nil {
 			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
 		}
-		if existingProtocol != event.Protocol || existingTransport != event.Transport || existingTarget != event.Target || existingStartedAt != event.StartedAt {
-			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
+		if existingProtocol != event.Protocol || existingTransport != event.Transport ||
+			existingTarget != event.Target || existingConfigJSON != config || existingStartedAt != event.StartedAt {
+			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标、配置或开始时间不一致", event.SessionUID)}
 		}
 		sessionIDs[event.SessionUID] = sessionID
 	}
