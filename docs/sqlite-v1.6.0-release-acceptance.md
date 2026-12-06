@@ -6,9 +6,9 @@
 - 产品版本：CommBox 0.11.10 / VirtualCOM 当前安装包版本
 - SQLite 规范：v1.6.0，内部 Schema v2
 - 最新产品代码提交：`b411a527aff57496032a25b03343d84b1127fd5b`
-- 最新完整 SQLite CI：[47612448520 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612448520)
-- 五平台构建：[47611755490 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755490)
-- 包含 GUI 恢复超时保护的最新 CI / 五平台构建：Run 476126 正在执行
+- 最新完整 SQLite CI：[47612663938 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663938)
+- 最新五平台构建：[47612663905 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663905)
+- macOS Race + vet 全量 CI：[47613063542 — 运行中](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613063542)
 - PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
 
 ## 1. SQLite v1.6.0 自动化验收
@@ -102,7 +102,7 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 5.96%，此前�
 
 ## 4. 五平台构建与安装包验收
 
-最新构建 Run `47611755490` 五个平台均成功：
+此前构建 Run `47611755490` 五个平台均成功；最新构建 Run `47612663905` 也已完成五个平台验收：
 
 | 平台 | 结果 |
 | --- | --- |
@@ -122,6 +122,25 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 5.96%，此前�
 - macOS Intel / Apple Silicon DMG 均通过 UDIF `koly` trailer 检查；两个原生 Runner 均执行 `hdiutil verify`、只读挂载、App 可执行文件、Applications 符号链接、Info.plist 版本和代码签名检查。
 - 上述是当前构建产物的静态完整性和安装镜像结构验收，不代替用户桌面环境实际启动、串口权限和交互操作验收。
 - 安装包构建成功不等于用户桌面环境的实机 GUI 验收通过。
+
+
+
+### 最新 Run 476126 产物复核
+
+| 平台 | Artifact ZIP 大小 | Artifact ID |
+| --- | ---: | ---: |
+| Windows x64 | 23,449,360 bytes | 15972216564 |
+| Linux AMD64 | 7,931,438 bytes | 15972390625 |
+| Linux ARM64 | 7,482,424 bytes | 15971938195 |
+| macOS Intel | 5,924,281 bytes | 15971938436 |
+| macOS Apple Silicon | 5,466,938 bytes | 15972216677 |
+
+该次最新构建附件已下载并重新检查：
+
+- Windows 完整 ZIP 与 GUI ZIP 均通过 CRC 检查；逐项校验 `SHA256SUMS.txt`，所有文件摘要匹配。
+- Linux AMD64 为静态链接 ELF x86-64，执行 `--version` 返回 `0.11.10`；Linux ARM64 为静态链接 ELF AArch64。
+- 两个 Linux tar.gz 均包含对应架构二进制和 `CommBox-Manual.md`。
+- macOS Intel / Apple Silicon DMG 的 UDIF trailer 均为 `koly`；两个原生 Runner 均完成只读挂载、App 可执行文件、Applications 链接、Info.plist 版本及代码签名检查。
 
 ## 5. 诊断包和归档恢复
 
