@@ -58,15 +58,23 @@ type UpdateInfo struct {
 	Mirrors   []string // 别的下载源上同一个安装包的地址,下载出错时换着用
 	AssetName string
 	AssetSize int64  // 0 表示未知(Gitee 不给大小)
-	SHA256    string // 从发布说明里解析出的安装包校验和,可能为空
+	SHA256    string // 从发布说明里解析出的安装包校验和;缺失时禁止下载
 	Newer     bool   // 是否比传入的当前版本新
 	Source    string // 从哪个下载源查到的
 }
 
+// validSHA256 判断发布说明提供的 SHA-256 是否为完整的 32 字节十六进制值。
+func validSHA256(value string) bool {
+\tsum, err := hex.DecodeString(value)
+\treturn err == nil && len(sum) == sha256.Size
+}
+
 // ShouldAutoPrompt 判断启动时的自动检查是否值得弹窗:有新版本,且这次发布
-// 带了本平台的安装包。各平台共用同一个"最新发布",只发 macOS 的版本不该
-// 在 Windows 上每次启动都弹一个没法下载的提示(反之亦然);手动检查照常告知。
-func (i UpdateInfo) ShouldAutoPrompt() bool { return i.Newer && i.AssetURL != "" }
+// 带了本平台可下载并可校验的安装包。各平台共用同一个"最新发布",只发 macOS 的版本
+// 不该在 Windows 上每次启动都弹一个没法下载的提示(反之亦然);手动检查照常告知。
+func (i UpdateInfo) ShouldAutoPrompt() bool {
+\treturn i.Newer && i.AssetURL != "" && validSHA256(i.SHA256)
+}
 
 // CheckUpdate 同时查询全部下载源的最新发布并与 current 比较,取版本最新的那个;
 // 一样新时优先带本平台安装包的,再按 updateSources 的顺序。别的下载源上同版本的
@@ -315,10 +323,13 @@ func versionPart(parts []string, i int) (int, string) {
 }
 
 // DownloadUpdate 把安装包下载到 dir,返回落地路径。progress 可为 nil。
-// 发布说明里带了 SHA256 时会校验,不一致则删除文件并报错。
+// 发布说明必须提供有效 SHA-256;缺失、格式错误或校验不一致时拒绝下载。
 func DownloadUpdate(ctx context.Context, info UpdateInfo, dir string, progress func(done, total int64)) (string, error) {
 	if info.AssetURL == "" || info.AssetName == "" {
 		return "", fmt.Errorf("本次发布没有可下载的安装包")
+	}
+	if !validSHA256(info.SHA256) {
+		return "", errors.New("发布说明缺少有效 SHA-256，拒绝下载")
 	}
 	if !allowedDownloadURL(info.AssetURL) {
 		return "", fmt.Errorf("下载地址不是 Gitee 或 GitHub 官方域名,已拒绝")
@@ -351,7 +362,7 @@ type downloadRefused struct{ error }
 // downloadAsset 是不含域名白名单的下载实现,白名单在 DownloadUpdate 里把关。
 // SHA-256 是强制项:没有可信校验和的安装包不能落盘供安装。
 func downloadAsset(ctx context.Context, info UpdateInfo, dir string, progress func(done, total int64)) (string, error) {
-	if sum, err := hex.DecodeString(info.SHA256); err != nil || len(sum) != sha256.Size {
+	if !validSHA256(info.SHA256) {
 		return "", errors.New("更新包缺少有效 SHA-256，拒绝下载")
 	}
 	info.SHA256 = strings.ToLower(info.SHA256)
