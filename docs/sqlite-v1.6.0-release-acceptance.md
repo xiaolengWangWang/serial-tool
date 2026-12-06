@@ -6,17 +6,20 @@
 
 - 仓库：`xiaolengWangWang/serial-tool`
 - CommBox 目标版本：`v1.1.2`
-- VirtualCOM 独立版本：`v0.2.3`（不随本次升级）
+- VirtualCOM 独立版本：`v0.2.3`（本次不升级）
 - SQLite：`v1.6.0 / Schema v2`
 - main 基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 正式发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
-- 正式发布分支：`release/commbox-v1.1.2`
+- 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
 - 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`
-- 当前审核修复提交：`f243a2b6fa01688ef62aa60a1e70a6b842e4ea27`
-- v1.1.2 Tag：未创建
-- v1.1.2 GitHub Release：未发布
-- 当前审核状态：P1 关闭/Sidecar 持久化风险及 P2 限额/工作流/文档问题正在修复；修复分支尚未完成统一测试。
-- 发布门槛：修复代码、集中复核、最后统一测试；Windows/macOS GUI、真实串口、小时级压力及人工恢复仍须独立实机验收。
+- 当前代码提交：`fa0b85baa92114bb7d735d5844937cd6fa81dfed`（后续文档提交不改变本节所指代码基线）
+- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限与 SHA-256 校验、诊断路径脱敏、有界文件读取、归档清单限额、设置文件符号链接防护及原子写入。
+- 最新代码提交对应 CI：Run `47665210404`（Windows/Linux 全量测试）与 `47665210328`（五平台构建及 Linux Race Detector）；以本节更新时 GitHub 最新状态为准。
+- 先前通过的五平台产物仅作为构建基线；每次代码修复后必须使用最新通过提交重新生成并检查附件，不能复用旧提交产物发布。
+- v1.1.2 Tag：未创建；GitHub Release：未发布。
+- 当前状态：代码审核修复继续推进；不得把 CI/交叉编译通过等同于桌面实机和现场验收完成。
+- 尚需人工验收：Windows/macOS GUI 启动与数据库管理操作、真实串口 loopback、50 MiB 阈值小时级多卷压力、失败批次人工恢复演练，以及参考硬件性能复测。
+- 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 合并后从已验收 main 创建正式发布分支。
+- 当前尚无审核修复 PR；完成代码和文档集中复核后再创建 Draft PR，测试通过后才合并 main。
 
 ## 历史实施与性能快照
 
@@ -183,12 +186,13 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 ## 7. 发布控制状态（当前状态以文档顶部为准）
 
 - PR #14 的 CommBox v1.1.2 发布准备变更已合并 main。
-- 审核修复分支正在落实 EngineStore 关闭重试、失败批次 Sidecar 持久化保护、256 MiB 写入上限、发布 scope 一致性和验收文档更新。
-- 修复代码尚未完成集中复核与最终统一测试；不得把此前 SQLite v1.6.0 的历史 CI 结果视为本次修复分支的验证结果。
-- Windows/macOS GUI 实机验收、真实串口 loopback、小时级多卷现场压力和人工失败批次恢复演练仍待完成。
+- 审核修复分支已补齐 TryLock、断开事件会话关联、关闭重试、Sidecar 大小/摘要校验、诊断路径脱敏、有界文件读取、归档清单限额和设置文件安全写入。
+- 最近代码基线的 Windows/Linux 全量测试、Linux Race Detector、五平台构建均已通过；每次新增提交仍须重新验证。
+- 五平台产物静态核验已覆盖外层 ZIP CRC、Windows 完整包/GUI 包 SHA-256、Linux 架构与版本号；macOS DMG 挂载、版本、链接和签名由原生 Runner 检查。最新提交必须重新生成附件后再做最终验收。
+- Windows/macOS GUI 实机验收、真实串口 loopback、50 MiB 阈值小时级多卷压力和人工失败批次恢复演练仍待完成。
+- 当前审核分支不是正式发布分支；PR 合并后创建 `release/commbox-v1.1.2`，再执行正式发布工作流。
 - CommBox v1.1.2 Tag 尚未创建，GitHub Release 尚未发布。
-- PR #14 已合并；审核修复 PR 尚未创建。
-- 在代码修复、统一测试和必需的发布验收全部完成前，不创建正式 Tag、不发布正式版本。
+- 在代码修复、集中复核、最新提交统一测试及必需的实机验收全部完成前，不创建正式 Tag、不发布正式版本。
 
 
 
