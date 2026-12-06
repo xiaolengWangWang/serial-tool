@@ -692,8 +692,10 @@ func (e *Engine) Disconnect() {
 		}
 		e.emitLog(msg)
 		e.recordEventForSession(sessionKey, msg)
+		if err := e.store.EndSessionUID(sessionKey); err != nil {
+			e.emitLog("SQLite 会话关闭失败: " + err.Error())
+		}
 	}
-	e.store.EndSession()
 	if p != nil {
 		_ = p.Close()
 	}

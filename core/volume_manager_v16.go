@@ -127,11 +127,32 @@ func archiveSealedVolume(ctx context.Context, dir, source string) error {
 		if archiveErr != nil {
 			return fmt.Errorf("归档清单存在但 gzip 文件不可用：%w", archiveErr)
 		}
-		if !archiveInfo.Mode().IsRegular() {
-			return errors.New("gzip 归档必须是普通文件")
+		if !archiveInfo.Mode().IsRegular() || archiveInfo.Size() <= 0 {
+			return errors.New("gzip 归档必须是非空普通文件")
 		}
-		_, err := verifySQLiteArchivePair(ctx, source, archivePath)
-		return err
+		manifestBytes, err := readBoundedRegularFile(manifestPath, 1<<20)
+		if err != nil {
+			return fmt.Errorf("读取归档清单失败：%w", err)
+		}
+		var manifest ArchiveManifest
+		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+			return fmt.Errorf("归档清单 JSON 无效：%w", err)
+		}
+		volume, err := readUnifiedVolumeMetadata(ctx, source)
+		if err != nil {
+			return fmt.Errorf("读取归档源分卷元数据失败：%w", err)
+		}
+		if (volume.meta.State != "SEALED" && volume.meta.State != "ARCHIVED") ||
+			manifest.FormatVersion != 2 || manifest.Compression != "gzip" ||
+			manifest.SchemaVersion != UnifiedSchemaVersion ||
+			manifest.StoreUID != volume.meta.StoreUID || manifest.VolumeID != volume.meta.VolumeID ||
+			manifest.VolumeSequence != volume.meta.Sequence || manifest.SourceBytes <= 0 ||
+			manifest.SourceSHA256 == "" || manifest.ArchiveSHA256 == "" || manifest.CreatedAt <= 0 {
+			return errors.New("归档清单与源分卷元数据不一致或字段无效")
+		}
+		// Full gzip/hash verification is performed during restore. Avoid
+		// rereading every historical 50 MiB volume on each background retry.
+		return nil
 	}
 	if !os.IsNotExist(manifestErr) {
 		return manifestErr

@@ -248,10 +248,35 @@ func (s *EngineStore) EndSession() {
 	unlock, err := s.lockActive()
 	if err != nil { return }
 	defer unlock()
-	uid := s.currentSession
-	if uid == "" { return }
-	_ = s.db.EndSession(context.Background(), uid, time.Now().UTC().UnixMilli())
-	s.currentSession = ""
+	_ = s.endSessionLocked(s.currentSession)
+}
+
+// EndSessionUID closes the specified session instead of whichever session
+// happens to be current when an asynchronous disconnect finishes.
+func (s *EngineStore) EndSessionUID(uid string) error {
+	if strings.TrimSpace(uid) == "" {
+		return nil
+	}
+	unlock, err := s.lockActive()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return s.endSessionLocked(uid)
+}
+
+// Caller must hold the EngineStore mutex and directory mutation lock.
+func (s *EngineStore) endSessionLocked(uid string) error {
+	if uid == "" {
+		return nil
+	}
+	if err := s.db.EndSession(context.Background(), uid, time.Now().UTC().UnixMilli()); err != nil {
+		return err
+	}
+	if s.currentSession == uid {
+		s.currentSession = ""
+	}
+	return nil
 }
 
 func (s *EngineStore) sessionForKey(key string) (engineSession, bool) {
