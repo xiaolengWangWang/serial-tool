@@ -29,6 +29,19 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Build macOS desktop bridge
+        run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
+
   windows:
     runs-on: windows-2025
     steps:
