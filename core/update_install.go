@@ -48,7 +48,7 @@ func updateInstallDir() (string, bool) {
 // CanInstallUpdate 判断这次发布能否在软件内直接安装。
 func CanInstallUpdate(info UpdateInfo) bool {
 	_, ok := updateInstallDir()
-	return ok && info.AssetURL != "" && strings.HasSuffix(info.AssetName, ".zip")
+	return ok && info.AssetURL != "" && strings.HasSuffix(info.AssetName, ".zip") && validSHA256(info.SHA256)
 }
 
 // UpdateCacheDir 是软件内安装时下载安装包的目录,装好后安装包即删除。
@@ -70,6 +70,42 @@ func InstallUpdate(pkg string) (string, error) {
 	return installZip(pkg, dir)
 }
 
+const (
+	maxUpdateArchiveFiles        = 4096
+	maxUpdateArchiveUncompressed = uint64(512 << 20)
+)
+
+// validateUpdateArchive 在创建临时目录或写入任何文件前,检查 ZIP 中所有待解压文件。
+// 返回与 ZIP 条目一一对应的规范化相对路径;目录项对应空字符串。
+func validateUpdateArchive(entries []*zip.File) ([]string, error) {
+	if len(entries) > maxUpdateArchiveFiles {
+		return nil, errors.New("安装包文件数量超出限制")
+	}
+	rels := make([]string, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	var total uint64
+	for i, f := range entries {
+		if strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		clean := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
+		if path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
+			return nil, fmt.Errorf("安装包里的路径不安全: %s", f.Name)
+		}
+		if !f.Mode().IsRegular() || f.UncompressedSize64 > maxUpdateArchiveUncompressed-total {
+			return nil, errors.New("安装包文件类型或解压大小不安全")
+		}
+		total += f.UncompressedSize64
+		key := strings.ToLower(clean)
+		if _, ok := seen[key]; ok {
+			return nil, errors.New("安装包包含重复文件")
+		}
+		seen[key] = struct{}{}
+		rels[i] = filepath.FromSlash(clean)
+	}
+	return rels, nil
+}
+
 // installZip 把 zip 里的文件装进 dir。Windows 不能覆盖正在运行的 exe,但可以改名:
 // 旧文件改名为 *.old,新文件放到原位置,任何一步失败都把已改名的文件改回来。
 // 用户数据在 %APPDATA%\CommBox,不在程序目录,不受影响。
@@ -80,6 +116,10 @@ func installZip(pkg, dir string) (string, error) {
 	}
 	defer z.Close()
 
+	rels, err := validateUpdateArchive(z.File)
+	if err != nil {
+		return "", err
+	}
 	stage := filepath.Join(dir, updateStageDir)
 	os.RemoveAll(stage)
 	if err := os.MkdirAll(stage, 0o755); err != nil {
@@ -89,15 +129,11 @@ func installZip(pkg, dir string) (string, error) {
 
 	var files []string // 相对 dir 的路径
 	hasMain := false
-	for _, f := range z.File {
-		if strings.HasSuffix(f.Name, "/") {
+	for i, f := range z.File {
+		rel := rels[i]
+		if rel == "" { // 目录项不需要解压,父目录由文件项创建
 			continue
 		}
-		clean := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
-		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
-			return "", fmt.Errorf("安装包里的路径不安全: %s", f.Name)
-		}
-		rel := filepath.FromSlash(clean)
 		dst := filepath.Join(stage, rel)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return "", err
@@ -193,9 +229,10 @@ func extractZipFile(f *zip.File, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, r); err != nil {
+	n, err := io.Copy(w, io.LimitReader(r, int64(f.UncompressedSize64)+1))
+	if err != nil || uint64(n) != f.UncompressedSize64 {
 		w.Close()
-		return err
+		return errors.New("安装包解压长度不一致")
 	}
 	return w.Close()
 }
