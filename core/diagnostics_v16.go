@@ -243,15 +243,18 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 	return report, volume, nil
 }
 
-func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []string) {
+func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBatchDiagnostic, []string) {
 	paths, err := filepath.Glob(filepath.Join(dir, "commbox-failed-batch-*.json"))
 	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]FailedBatchDiagnostic, 0, len(paths))
 	warnings := make([]string, 0)
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return out, append(warnings, "诊断导出已取消："+err.Error())
+		}
 		item := FailedBatchDiagnostic{Filename: filepath.Base(path)}
-		data, err := readBoundedRegularFile(path, diagnosticSidecarReadLimit)
+		data, err := readBoundedRegularFileWithContext(ctx, path, diagnosticSidecarReadLimit)
 		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
 		var sidecar failedBatchSidecar
 		if err := json.Unmarshal(data, &sidecar); err != nil {
@@ -277,14 +280,17 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 	return out, warnings
 }
 
-func collectArchiveManifests(dir string) ([]ArchiveManifest, []string) {
+func collectArchiveManifests(ctx context.Context, dir string) ([]ArchiveManifest, []string) {
 	paths, err := filepath.Glob(filepath.Join(dir, "archives", "*.manifest.json"))
 	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]ArchiveManifest, 0, len(paths))
 	warnings := make([]string, 0)
 	for _, path := range paths {
-		data, err := readBoundedRegularFile(path, 1<<20)
+		if err := ctx.Err(); err != nil {
+			return out, append(warnings, "诊断导出已取消："+err.Error())
+		}
+		data, err := readBoundedRegularFileWithContext(ctx, path, 1<<20)
 		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+redactDiagnosticPath(err.Error(), dir)); continue }
 		var manifest ArchiveManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
@@ -407,11 +413,11 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 	}
 
 	var sidecarWarnings []string
-	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(snapshot.dir)
+	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(ctx, snapshot.dir)
 	report.FailedBatchCount = len(report.FailedBatches)
 	report.Warnings = append(report.Warnings, sidecarWarnings...)
 	var archiveWarnings []string
-	report.Archives, archiveWarnings = collectArchiveManifests(snapshot.dir)
+	report.Archives, archiveWarnings = collectArchiveManifests(ctx, snapshot.dir)
 	report.ArchiveCount = len(report.Archives)
 	report.Warnings = append(report.Warnings, archiveWarnings...)
 

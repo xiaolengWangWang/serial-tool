@@ -72,8 +72,14 @@ func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatc
 	if err != nil {
 		return sidecar, fmt.Errorf("读取失败批次 sidecar 失败：%w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return sidecar, err
+	}
 	if err := json.Unmarshal(data, &sidecar); err != nil {
 		return sidecar, fmt.Errorf("失败批次 sidecar JSON 无效：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return sidecar, err
 	}
 	if sidecar.FormatVersion != 1 {
 		return sidecar, fmt.Errorf("不支持的失败批次 sidecar 版本：%d", sidecar.FormatVersion)
