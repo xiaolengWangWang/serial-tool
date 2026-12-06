@@ -430,6 +430,10 @@ func (s *EngineStore) Close() error {
 	if stop != nil { close(stop) }
 	if loopDone != nil { <-loopDone }
 
+	// Serialize shutdown with diagnostic export and volume rollover. Export holds
+	// rotationMu while reading immutable volume files but does not hold s.mu.
+	s.rotationMu.Lock()
+	defer s.rotationMu.Unlock()
 	s.mu.RLock()
 	rec, db := s.recorder, s.db
 	s.mu.RUnlock()

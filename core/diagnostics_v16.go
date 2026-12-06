@@ -95,6 +95,35 @@ type DiagnosticReport struct {
 	RawPayloadsIncluded bool `json:"raw_payloads_included"`
 }
 
+
+type diagnosticStoreSnapshot struct {
+	dir string
+	storeUID string
+	volumeID string
+	volumeSequence int64
+	recorder RecorderStats
+	lastRotationError string
+}
+
+func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed || s.db == nil || s.recorder == nil {
+		return diagnosticStoreSnapshot{}, errors.New("SQLite EngineStore 已关闭")
+	}
+	snapshot := diagnosticStoreSnapshot{
+		dir: s.dir,
+		storeUID: s.storeUID,
+		volumeID: s.volumeID,
+		volumeSequence: s.volumeSeq,
+		recorder: s.recorder.Stats(),
+	}
+	if s.lastRotationError != nil {
+		snapshot.lastRotationError = s.lastRotationError.Error()
+	}
+	return snapshot, nil
+}
+
 func inspectDiagnosticVolume(ctx context.Context, path string) (DiagnosticVolumeReport, unifiedVolumeFile, error) {
 	report := DiagnosticVolumeReport{Filename: filepath.Base(path), SizeBytes: databaseFamilySize(path)}
 	volume, err := readUnifiedVolumeFile(ctx, path)
@@ -289,29 +318,28 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil { return result, err }
 	if _, err := os.Lstat(destination); err == nil { return result, errors.New("诊断包目标文件已存在，拒绝覆盖") } else if !os.IsNotExist(err) { return result, err }
 
-	// Keep the active volume stable while inspecting all linked volumes. Packet
-	// writes remain available; read-only SQLite snapshots include committed WAL data.
+	// Keep the volume chain stable during inspection, but only hold EngineStore.mu
+	// long enough to copy the state snapshot. Packet writes continue through the WAL.
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db == nil || s.recorder == nil { return result, errors.New("SQLite EngineStore 已关闭") }
+	snapshot, err := s.diagnosticSnapshot()
+	if err != nil { return result, err }
 
 	report := DiagnosticReport{
 		FormatVersion: diagnosticBundleFormatVersion,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
-		SchemaVersion: UnifiedSchemaVersion, StoreUID: s.storeUID,
-		ActiveVolumeID: s.volumeID, ActiveVolumeSequence: s.volumeSeq,
-		Recorder: s.recorder.Stats(), VolumeChainValid: true,
+		SchemaVersion: UnifiedSchemaVersion, StoreUID: snapshot.storeUID,
+		ActiveVolumeID: snapshot.volumeID, ActiveVolumeSequence: snapshot.volumeSequence,
+		Recorder: snapshot.recorder, VolumeChainValid: true,
 		Volumes: make([]DiagnosticVolumeReport, 0),
 		FailedBatches: make([]FailedBatchDiagnostic, 0),
 		Archives: make([]ArchiveManifest, 0), Warnings: make([]string, 0),
 		RawPayloadsIncluded: false,
 	}
-	if s.lastRotationError != nil { report.LastRotationError = s.lastRotationError.Error() }
+	if snapshot.lastRotationError != "" { report.LastRotationError = snapshot.lastRotationError }
 
-	paths, err := listUnifiedVolumeFiles(s.dir)
+	paths, err := listUnifiedVolumeFiles(snapshot.dir)
 	if err != nil { return result, fmt.Errorf("读取分卷文件列表失败：%w", err) }
 	chain := make([]unifiedVolumeFile, 0, len(paths))
 	for _, path := range paths {
@@ -329,7 +357,7 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 		if volumeReport.ForeignKeyViolations > 0 {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 存在 %d 个外键问题", volumeReport.Filename, volumeReport.ForeignKeyViolations))
 		}
-		if volume.meta.Sequence == s.volumeSeq { report.AppVersion = volume.meta.AppVersion }
+		if volume.meta.Sequence == snapshot.volumeSequence { report.AppVersion = volume.meta.AppVersion }
 	}
 	report.VolumeCount = len(paths)
 	if len(chain) != len(paths) {
@@ -340,11 +368,11 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 	}
 
 	var sidecarWarnings []string
-	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(s.dir)
+	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(snapshot.dir)
 	report.FailedBatchCount = len(report.FailedBatches)
 	report.Warnings = append(report.Warnings, sidecarWarnings...)
 	var archiveWarnings []string
-	report.Archives, archiveWarnings = collectArchiveManifests(s.dir)
+	report.Archives, archiveWarnings = collectArchiveManifests(snapshot.dir)
 	report.ArchiveCount = len(report.Archives)
 	report.Warnings = append(report.Warnings, archiveWarnings...)
 
