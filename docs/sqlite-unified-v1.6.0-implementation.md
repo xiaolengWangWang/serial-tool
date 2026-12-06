@@ -114,30 +114,43 @@
 
 AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多语句和文件访问。每次查询限制分卷、会话、执行时间、200 行和响应字节数。
 
-## 六、当前实施状态
+## 六、当前实施状态（2026-12-06）
 
 | 阶段 | 工作项 | 状态 |
 | --- | --- | --- |
-| 1 | 纯 Go SQLite 驱动与模块依赖 | 已接入 |
-| 2 | Schema v2、全新事件表、分卷身份、统计触发器和 FTS5 | 已提交，待 CI 复验 |
-| 3 | 单写/只读连接池、批量 Recorder、提交状态统计 | 底层已实现，待生产路径接入 |
-| 4 | 事件游标查询、冷载荷按需读取、只读分析 | 已按 Schema v2 改造，待 CI 复验 |
-| 5 | gzip 归档、SHA-256、卷身份清单和恢复校验 | 基础函数已实现，待故障注入验收 |
-| 6 | Engine、TCP/UDP、HTTP、串口和 VirtualCOM 全部切换到新 Recorder | 未完成 |
-| 7 | 50 MB 自动切卷、跨卷会话查询和重启恢复 | 未完成 |
-| 8 | 失败批次崩溃后 sidecar 恢复 | 未完成 |
-| 9 | `.ai.json` 诊断包、脱敏和受限诊断查询 | 未完成 |
-| 10 | 10,000 条/秒压测、Windows GUI、真实串口验收 | 未完成 |
+| 1 | 纯 Go SQLite 驱动 `modernc.org/sqlite v1.60.1` | 完成；Windows/Linux/macOS CI 通过 |
+| 2 | Schema v2、统一事件表、分卷身份、统计触发器和 FTS5 | 完成；Schema 与旧库隔离测试通过 |
+| 3 | 单写/有界只读连接池、4096 队列、100 条批量、150ms 刷新、失败状态统计 | 完成；并发、重试和关闭对账测试通过 |
+| 4 | 事件游标查询、冷载荷按需读取、FTS 和只读分析 | 完成；查询边界测试通过 |
+| 5 | gzip 归档、SHA-256 清单、WAL checkpoint 和恢复校验 | 完成；归档损坏及超限恢复测试通过 |
+| 6 | Engine 的 TCP/UDP/HTTP/串口/VirtualCOM 事件接入新 Recorder | 已接入；协议与会话自动化测试通过，真实设备验收待做 |
+| 7 | 50 MB 自动切卷、跨卷会话连续性、候选卷恢复、重启恢复 | 已实现；切卷测试使用较小阈值加速，真实 50 MB 长时压测待做 |
+| 8 | 失败批次内存保留及 sidecar 持久化 | 部分完成；关闭/切卷失败时保存 sidecar，启动后自动恢复/重放尚未实现 |
+| 9 | ZIP 支持诊断包、元数据检查、脱敏和 GUI 导出入口 | 完成；独立的 AI `.ai.json` 诊断查询仍未实现 |
+| 10 | 五平台桌面安装包构建与包完整性校验 | 通过；10,000 条/秒压力测试、GUI 实机和真实串口验收待做 |
 
-## 七、合并 main 的准入门槛
+说明：失败批次提交结果不确定时不能盲目自动重放。当前 sidecar 用于持久保留和诊断，自动恢复策略需要单独设计幂等导入与人工确认流程。
 
-1. Engine 的所有生产收发路径切换到 v1.6 Recorder；不再调用旧 Store 的同步 `received_data` 写入路径。
-2. 串口、TCP/UDP、HTTP、VirtualCOM 的 TX/RX/SYS 事件具备稳定 session_uid、event_uid 和正确方向。
+## 七、五平台构建验收记录
+
+- 代码提交：`19bf2a148e5d197bc3ccf7b3159dcedb899b504c`。
+- SQLite CI：Windows 测试、Linux Race/Vet、macOS 桌面桥接构建全部通过。
+- 桌面包构建：Windows x64、Linux AMD64、Linux ARM64、macOS Intel、macOS Apple Silicon 全部通过。
+- Windows 交付：完整 ZIP 与 GUI ZIP 均生成；两个 ZIP 的 CRC 和内部 SHA256 清单逐文件校验通过。
+- Linux 交付：两个架构的 ELF 类型、tar.gz 内容和外层 Artifact SHA256 校验通过；AMD64 二进制 `--version` 返回 `0.11.10`。
+- macOS 交付：Intel 与 Apple Silicon DMG 均生成，外层 ZIP CRC、Artifact SHA256 和 UDIF `koly` 结束标记校验通过。
+- Windows bsdtar 生成 7z 时会异常退出（`-1073741819`）；现已降级为可选格式，失败不阻断完整 ZIP/GUI ZIP。当前交付不依赖 7z。
+- 当前构建为验收附件，不是 GitHub Release；未创建正式 Tag，未合并 main。Android 构建在本轮 push CI 中按条件跳过。
+
+## 八、合并 main 的准入门槛
+
+1. Engine 的生产收发路径继续保持只使用 v1.6 Recorder；确认旧版同步 `received_data` 路径不被新版 Engine 调用。
+2. 串口、TCP/UDP、HTTP、VirtualCOM 的 TX/RX/SYS 事件具备稳定 session_uid、event_uid 和正确方向；补齐真实串口设备验收。
 3. 新版数据库使用独立文件名和目录；启动不读取、不迁移、不覆盖旧库。
-4. 50 MB 自动切卷通过多会话跨卷、并发读写、候选卷创建失败、清单发布中断和重启恢复测试。
-5. 失败批次 sidecar 能在进程重启后恢复；提交结果不确定时不得盲目重放。
-6. 自动归档、保留策略、SHA-256、WAL checkpoint 和恢复流程通过故障注入测试。
-7. `.ai.json` 默认脱敏、100 KB 上限、截断标记和只读查询边界通过测试。
-8. Linux Race、Windows CI、Go vet、性能压测、Windows GUI 和真实串口验收通过。
+4. 50 MB 自动切卷通过多会话跨卷、并发读写、候选卷创建失败、清单发布中断和重启恢复测试；补充实际阈值压力测试。
+5. 明确失败批次 sidecar 的恢复策略；在提交结果不确定时禁止盲目重放。
+6. 自动归档、SHA-256、WAL checkpoint 和恢复流程通过故障注入测试。
+7. ZIP 支持诊断包的隐私边界和导出入口通过自动化测试；如需 AI `.ai.json`，另立需求与验收。
+8. Linux Race、Windows CI、Go vet、五平台包校验通过；补充 10,000 条/秒性能测试、Windows/macOS GUI 实机冒烟和真实串口验收。
 
-完成上述门槛后再创建 PR 合并 main；合并不等于正式发布。正式 tag 和安装包另行验收，不提前发布。
+完成剩余准入门槛后再创建 PR 合并 main；合并不等于正式发布。正式 Tag 和 GitHub Release 必须单独验收，不提前发布。
