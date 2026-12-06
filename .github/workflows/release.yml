@@ -60,6 +60,44 @@ jobs:
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
         run: bash scripts/build-unix.sh
+      - name: Mount and verify macOS DMG contents
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          dmg=$(find build/release -maxdepth 1 -name '*.dmg' -print -quit)
+          test -n "$dmg"
+          mountpoint=$(mktemp -d "$RUNNER_TEMP/commbox-dmg-mount.XXXXXX")
+          mounted=false
+          cleanup() {
+            if [ "$mounted" = true ]; then
+              hdiutil detach "$mountpoint" -quiet || true
+            fi
+            rmdir "$mountpoint" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in 1 2 3 4 5; do
+            if hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"; then
+              mounted=true
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Unable to mount DMG after 5 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          app="$mountpoint/CommBox.app"
+          test -x "$app/Contents/MacOS/CommBox"
+          test -L "$mountpoint/Applications"
+          test "$(readlink "$mountpoint/Applications")" = "/Applications"
+          expected=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
+          actual=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "$actual" = "$expected"
+          codesign --verify --deep --strict "$app"
+          hdiutil detach "$mountpoint" -quiet
+          mounted=false
+          rmdir "$mountpoint"
+          trap - EXIT
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
