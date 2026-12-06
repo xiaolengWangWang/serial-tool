@@ -142,9 +142,9 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 ### 自动化测试与构建
 
-- 最新 SQLite CI：[47612663938 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663938)。
-- 最新五平台构建：[47612663905 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663905)。
-- macOS Race、Go Vet 和 Bridge 全量 CI：[47613063542 — 运行中](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613063542)。
+- 最新 SQLite CI：[47613602335 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602335)。
+- 最新五平台构建：[47613602337 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602337)。
+- macOS Race、Go Vet、Bridge 和 GUI layout smoke test：全部通过。
 - Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...` 通过。
 - Windows：`go test -count=1 -timeout=10m ./...` 通过。
 - macOS：桌面 Bridge 编译通过。
@@ -174,7 +174,7 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 ### Recorder 最新性能实测
 
-最新复测 CI：EPYC 7763 Runner，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
+最新复测 CI：EPYC 7763 Runner，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。另有 EPYC 9V74 和 Intel Xeon 6975P 复测。
 
 | 测试 | 五次结果（events/s） | 中位数 |
 | --- | --- | ---: |
@@ -194,12 +194,13 @@ Intel Xeon 6975P Runner 的最新 CI Run 47612663938 结果：端到端五次样
 | EPYC 7763，多行 SQL + 进程序列 UID | 22,372 events/s |
 | Intel Xeon 6975P，多行 SQL + 进程序列 UID（Run 476117） | 36,736 events/s |
 | Intel Xeon 6975P，多行 SQL + 进程序列 UID（Run 476126） | 38,269 events/s |
+| Intel Xeon 6975P，多行 SQL + 进程序列 UID（Run 476136） | 37,497 events/s |
 
 EPYC 7763 同型号 Runner 的最新结果约为旧基线的 3.0 倍。该比较来自不同 CI 执行实例，仍可能受到磁盘和宿主机负载影响，不作为严格同机 A/B 结论。
 
 UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 5.96%，此前约为 25%；SQLite VDBE 和 B-tree 写入仍是主要 CPU 热点。
 
-**性能结论：** 最新 CI 已在 EPYC 7763 和 Intel Xeon 6975P 两种 CPU 型号上稳定超过 10,000 events/s（各五次样本）。该指标可以作为当前 CI 验收结果，但仍需在实际部署硬件上复测；现场性能不能由 GitHub Runner 数据替代。不得通过降低同步级别或跳过持久化来换吞吐。
+**性能结论：** 最新优化后 CI 已在 EPYC 7763（22,372）、EPYC 9V74（24,743）和 Intel Xeon 6975P（37,497）三种 CPU 型号上稳定超过 10,000 events/s（各五次样本）。该指标可以作为当前 CI 验收结果，但仍需在实际部署硬件上复测；现场性能不能由 GitHub Runner 数据替代。不得通过降低同步级别或跳过持久化来换吞吐。
 
 ## 八、剩余正式发布准入门槛
 
