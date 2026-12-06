@@ -119,6 +119,25 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("分卷已封存，拒绝写入：%s", volumeState)}
 	}
 
+	// Prepare the hot-event and cold-payload statements once per transaction.
+	// Reusing them avoids reparsing SQL for every row in a 100-event batch.
+	sessionInsertStmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING")
+	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话写入语句失败：%w", err)} }
+	defer sessionInsertStmt.Close()
+	sessionSelectStmt, err := tx.PrepareContext(ctx,
+		"SELECT id, protocol, transport, target, started_at FROM sessions WHERE session_uid = ?")
+	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话查询语句失败：%w", err)} }
+	defer sessionSelectStmt.Close()
+	eventInsertStmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO events(event_uid, session_id, request_id, direction, event_type, status, transport, connection_id, endpoint, leg, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?)")
+	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备事件写入语句失败：%w", err)} }
+	defer eventInsertStmt.Close()
+	payloadInsertStmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO event_payloads(event_id, raw_bytes) VALUES(?,?)")
+	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备报文载荷写入语句失败：%w", err)} }
+	defer payloadInsertStmt.Close()
+
 	sessionIDs := make(map[string]int64)
 	sessionMetadata := make(map[string]UnifiedEvent)
 	for _, event := range batch {
@@ -136,15 +155,14 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 			if config == "" {
 				config = "{}"
 			}
-			_, err = tx.ExecContext(ctx,
-				"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+			_, err = sessionInsertStmt.ExecContext(ctx,
 				event.SessionUID, event.Protocol, event.Transport, event.Target, config, event.StartedAt)
 			if err != nil {
 				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
 			}
 			var existingProtocol, existingTransport, existingTarget string
 			var existingStartedAt int64
-			if err = tx.QueryRowContext(ctx, "SELECT id, protocol, transport, target, started_at FROM sessions WHERE session_uid = ?", event.SessionUID).
+			if err = sessionSelectStmt.QueryRowContext(ctx, event.SessionUID).
 				Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingStartedAt); err != nil {
 				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
 			}
@@ -162,8 +180,7 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		if event.RTTUS != nil {
 			rtt = *event.RTTUS
 		}
-		result, execErr := tx.ExecContext(ctx,
-			"INSERT INTO events(event_uid, session_id, request_id, direction, event_type, status, transport, connection_id, endpoint, leg, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?)",
+		result, execErr := eventInsertStmt.ExecContext(ctx,
 			event.EventUID, sessionID, event.RequestID, event.Direction, event.EventType, event.Status,
 			event.Transport, event.ConnectionID, event.Endpoint, event.Leg, event.CreatedAt, rtt,
 			len(event.Payload), event.Summary, meta)
@@ -178,7 +195,7 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		if payload == nil {
 			payload = []byte{}
 		}
-		if _, execErr = tx.ExecContext(ctx, "INSERT INTO event_payloads(event_id, raw_bytes) VALUES(?,?)", eventID, payload); execErr != nil {
+		if _, execErr = payloadInsertStmt.ExecContext(ctx, eventID, payload); execErr != nil {
 			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件载荷 %d 失败：%w", eventID, execErr)}
 		}
 	}
