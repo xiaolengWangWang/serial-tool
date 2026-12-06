@@ -671,14 +671,14 @@ func TestEngineStoreRepeatedProduction50MiBRotations(t *testing.T) {
 
 	for i := 0; i < rotations; i++ {
 		if err := store.Record(Packet{
-			ID: fmt.Sprintf("production-multivolume-%02d", i),
+			ID:         fmt.Sprintf("production-multivolume-%02d", i),
 			SessionKey: "production-multivolume-session",
-			Timestamp: base.Add(time.Duration(i) * time.Second),
-			Direction: []string{"TX", "RX"}[i%2],
-			Transport: "TCP",
-			Endpoint: "127.0.0.1:5510",
-			Source: []string{"发送", "接收"}[i%2],
-			Data: payload,
+			Timestamp:  base.Add(time.Duration(i) * time.Second),
+			Direction:  []string{"TX", "RX"}[i%2],
+			Transport:  "TCP",
+			Endpoint:   "127.0.0.1:5510",
+			Source:     []string{"发送", "接收"}[i%2],
+			Data:       payload,
 		}); err != nil {
 			t.Fatalf("record production-sized event %d: %v", i, err)
 		}
