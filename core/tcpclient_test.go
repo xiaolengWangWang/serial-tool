@@ -1,6 +1,7 @@
 package core
 
 import (
+	"database/sql"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -33,13 +34,17 @@ func TestSentDataStored(t *testing.T) {
 	if err := engine.Send("hello", false, "无"); err != nil {
 		t.Fatal(err)
 	}
-	var text string
-	if err := engine.store.db.QueryRow(
-		`SELECT text_data FROM received_data WHERE source='发送' ORDER BY id DESC LIMIT 1`).Scan(&text); err != nil {
-		t.Fatalf("未查到发送记录: %v", err)
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
+	var raw []byte
+	if err := db.QueryRow(`SELECT p.raw_bytes FROM events e JOIN event_payloads p ON p.event_id=e.id
+		WHERE e.direction='TX' ORDER BY e.id DESC LIMIT 1`).Scan(&raw); err != nil {
+		t.Fatalf("未查到发送事件: %v", err)
 	}
-	if text != "hello" {
-		t.Fatalf("发送记录内容不符: %q", text)
+	if string(raw) != "hello" {
+		t.Fatalf("发送事件内容不符: %q", raw)
 	}
 }
 

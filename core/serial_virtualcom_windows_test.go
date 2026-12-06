@@ -3,6 +3,7 @@
 package core
 
 import (
+	"database/sql"
 	"bytes"
 	"errors"
 	"fmt"
@@ -177,8 +178,12 @@ func TestVirtualCOMEngineFullDuplexAndCapture(t *testing.T) {
 			t.Fatal("send timeout")
 		}
 	}
+	waitEngineRecorderIdle(t, e)
+	db, err := sql.Open("sqlite", e.store.Path())
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
 	var stored int
-	if err := e.store.db.QueryRow("SELECT sum(length(raw_data)) FROM received_data WHERE direction = 'RX'").Scan(&stored); err != nil {
+	if err := db.QueryRow("SELECT COALESCE(SUM(payload_len),0) FROM events WHERE direction='RX'").Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != len(payload) {

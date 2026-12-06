@@ -480,29 +480,8 @@ func (e *Engine) httpCURL(command string) error {
 		return fmt.Errorf("cURL 解析失败: %w", err)
 	}
 	e.emitLog("HTTP cURL " + spec.URL)
-	e.storeSent([]byte(command))
-	res, err := e.DoHTTPRequest(context.Background(), spec)
-	if err != nil {
-		return err
-	}
-	body := res.PrettyBody
-	if len(body) == 0 {
-		body = res.RawBody
-	}
-	truncated := res.Truncated
-	if len(body) > 4<<20 {
-		body, truncated = body[:4<<20], true
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "HTTP %s  (耗时 %s, %d 字节)\n", res.Status, res.Duration.Round(time.Millisecond), res.ByteSize)
-	_ = res.Headers.Write(&b)
-	b.WriteString("\n")
-	b.Write(body)
-	if truncated {
-		b.WriteString("\n…(正文过大,只显示前面部分)")
-	}
-	e.receive("HTTP "+res.URL, []byte(b.String()))
-	return nil
+	_, err = e.DoHTTPRequest(context.Background(), spec)
+	return err
 }
 
 func (e *Engine) Connect(cfg Config) (connectErr error) {
@@ -1053,7 +1032,10 @@ func (e *Engine) emitPacket(packet Packet) error {
 	}
 	stored := packet
 	stored.Data = append([]byte(nil), packet.Data...)
-	err := e.store.Record(stored)
+	var err error
+	if e.store != nil {
+		err = e.store.Record(stored)
+	}
 	e.Lock()
 	fn := e.onPacket
 	e.Unlock()

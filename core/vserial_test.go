@@ -3,6 +3,7 @@
 package core
 
 import (
+	"database/sql"
 	"net"
 	"os"
 	"strconv"
@@ -412,8 +413,12 @@ func TestVirtualSerialStored(t *testing.T) {
 
 	engine.RemoveVirtualSerial(info.ID)
 
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
 	var count int
-	if err := engine.store.db.QueryRow(`SELECT COUNT(*) FROM received_data WHERE source LIKE '虚拟串口 #%'`).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE summary LIKE '虚拟串口 #%'`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count == 0 {

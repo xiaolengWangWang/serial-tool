@@ -20,11 +20,15 @@ type Packet struct {
 	epoch        uint64
 	Timestamp    time.Time `json:"timestamp"`
 	Direction    string    `json:"direction"`
+	EventType    string    `json:"event_type,omitempty"`
+	Status       string    `json:"status,omitempty"`
+	RequestID    string    `json:"request_id,omitempty"`
 	Transport    string    `json:"transport"`
 	ConnectionID string    `json:"connection_id"`
 	Endpoint     string    `json:"endpoint"`
 	Source       string    `json:"source"`
 	Leg          string    `json:"leg"`
+	RTTUS        *int64    `json:"rtt_us,omitempty"`
 	Data         []byte    `json:"data"`
 }
 

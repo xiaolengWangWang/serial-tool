@@ -1,12 +1,32 @@
 package core
 
 import (
+	"context"
 	"database/sql"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"net/http"
+	"net/http/httptest"
 )
+
+
+func waitEngineRecorderIdle(t *testing.T, engine *Engine) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stats := engine.store.RecorderStats()
+		if stats.Uncommitted == 0 && stats.QueueDepth == 0 { return }
+		if stats.FailedBatch > 0 || stats.OutcomeUnknown > 0 {
+			t.Fatalf("Recorder entered failed state: %+v", stats)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("Recorder did not become idle: %+v", engine.store.RecorderStats())
+}
 
 func openEngineStoreForTest(t *testing.T) *EngineStore {
 	t.Helper()
@@ -162,4 +182,46 @@ func TestEngineStoreSettingsUseSeparateVersionedJSON(t *testing.T) {
 	reopened,err:=OpenEngineStore(filepath.Dir(path));if err!=nil{t.Fatal(err)}
 	defer reopened.Close()
 	if got:=reopened.GetSetting("deepseek.model");got!="test-model"{t.Fatalf("setting = %q",got)}
+}
+
+func TestEngineDoHTTPRequestPersistsRequestResponseAndRTT(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil { t.Error(err) }
+		if string(body) != "request-payload" { t.Errorf("request body = %q", body) }
+		w.Header().Set("Content-Type","text/plain")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("server-reply"))
+	}))
+	defer server.Close()
+
+	engine, err := New(t.TempDir(), nil, nil)
+	if err != nil { t.Fatal(err) }
+	if err := engine.Connect(Config{Mode:ModeHTTPClient,Address:server.URL}); err != nil { t.Fatal(err) }
+	result, err := engine.DoHTTPRequest(context.Background(), HTTPRequestSpec{
+		Method:http.MethodPost, URL:server.URL+"/capture",
+		Headers:http.Header{"X-Test":[]string{"sqlite-v16"}},
+		Body:[]byte("request-payload"),
+	})
+	if err != nil { t.Fatal(err) }
+	if result.StatusCode != http.StatusCreated || string(result.RawBody)!="server-reply" {
+		t.Fatalf("HTTP response = %d %q",result.StatusCode,result.RawBody)
+	}
+	dir:=engine.DataDir()
+	engine.Close()
+	db,err:=sql.Open("sqlite",filepath.Join(dir,engineVolumeFilename));if err!=nil{t.Fatal(err)};defer db.Close()
+	rows,err:=db.Query(`SELECT e.direction,e.event_type,e.request_id,e.rtt_us,p.raw_bytes
+		FROM events e JOIN event_payloads p ON p.event_id=e.id
+		WHERE e.event_type IN ('HTTP_REQUEST','HTTP_RESPONSE') ORDER BY e.id`)
+	if err!=nil{t.Fatal(err)};defer rows.Close()
+	var got []struct{direction,eventType,requestID string;rtt sql.NullInt64;payload []byte}
+	for rows.Next(){var item struct{direction,eventType,requestID string;rtt sql.NullInt64;payload []byte};if err:=rows.Scan(&item.direction,&item.eventType,&item.requestID,&item.rtt,&item.payload);err!=nil{t.Fatal(err)};got=append(got,item)}
+	if err:=rows.Err();err!=nil{t.Fatal(err)}
+	if len(got)!=2{t.Fatalf("HTTP event count=%d, want 2",len(got))}
+	if got[0].direction!="TX"||got[0].eventType!="HTTP_REQUEST"||got[0].requestID==""||!strings.Contains(string(got[0].payload),"request-payload"){
+		t.Fatalf("HTTP request event = %+v",got[0])
+	}
+	if got[1].direction!="RX"||got[1].eventType!="HTTP_RESPONSE"||got[1].requestID!=got[0].requestID||!strings.Contains(string(got[1].payload),"server-reply")||!got[1].rtt.Valid||got[1].rtt.Int64<0{
+		t.Fatalf("HTTP response event = %+v",got[1])
+	}
 }

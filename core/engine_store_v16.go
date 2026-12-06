@@ -63,6 +63,11 @@ func OpenEngineStore(dir string) (*EngineStore, error) {
 
 func (s *EngineStore) Dir() string { return s.dir }
 func (s *EngineStore) Path() string { return s.path }
+func (s *EngineStore) CurrentSessionUID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.currentSession
+}
 
 func (s *EngineStore) SetCaptureKey(key string) {
 	s.mu.Lock()
@@ -194,6 +199,8 @@ func (s *EngineStore) Record(packet Packet) error {
 	} else if session.protocol == "http" {
 		if direction == "TX" { eventType = "HTTP_REQUEST" } else if direction == "RX" { eventType = "HTTP_RESPONSE" }
 	}
+	if packet.EventType != "" { eventType = packet.EventType }
+	if packet.Status != "" { status = packet.Status }
 	transport := packet.Transport
 	if transport == "" { transport = session.transport }
 	endpoint := packet.Endpoint
@@ -214,9 +221,9 @@ func (s *EngineStore) Record(packet Packet) error {
 	return s.enqueueEvent(UnifiedEvent{
 		EventUID: eventUID, SessionUID: session.uid, Protocol: session.protocol,
 		Target: session.target, ConfigJSON: session.configJSON, StartedAt: session.startedAt,
-		Direction: direction, EventType: eventType, Status: status, Transport: transport,
+		RequestID: packet.RequestID, Direction: direction, EventType: eventType, Status: status, Transport: transport,
 		ConnectionID: packet.ConnectionID, Endpoint: endpoint, Leg: packet.Leg,
-		CreatedAt: createdAt, Payload: packet.Data, Summary: eventSummary(packet.Source, direction, packet.Data),
+		CreatedAt: createdAt, RTTUS: packet.RTTUS, Payload: packet.Data, Summary: eventSummary(packet.Source, direction, packet.Data),
 		MetaJSON: string(meta),
 	})
 }

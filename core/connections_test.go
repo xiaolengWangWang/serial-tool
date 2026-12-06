@@ -310,8 +310,12 @@ func TestStaleReaderCannotEnterReplacementSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.receivePacket(oldEpoch, old)
+	waitEngineRecorderIdle(t, e)
+	db, err := sql.Open("sqlite", e.store.Path())
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
 	var count int
-	if err := e.store.db.QueryRow("SELECT COUNT(*) FROM received_data WHERE packet_id=?", old.ID).Scan(&count); err != nil {
+	if err := db.QueryRow("SELECT COUNT(*) FROM events WHERE event_uid=?", old.ID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
