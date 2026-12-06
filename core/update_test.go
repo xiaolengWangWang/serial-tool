@@ -211,6 +211,9 @@ func TestDownloadRequiresSHA256(t *testing.T) {
 		if _, err := downloadAsset(context.Background(), UpdateInfo{SHA256: sum}, t.TempDir(), nil); err == nil {
 			t.Fatalf("应拒绝无效 SHA-256: %q", sum)
 		}
+		if _, err := DownloadUpdate(context.Background(), UpdateInfo{AssetURL: "https://github.com/x/y.zip", AssetName: "x.zip", SHA256: sum}, t.TempDir(), nil); err == nil {
+			t.Fatalf("DownloadUpdate 应拒绝无效 SHA-256: %q", sum)
+		}
 	}
 }
 
@@ -696,14 +699,16 @@ func TestDownloadMirrorWithoutRangeRestarts(t *testing.T) {
 	assertDownloaded(t, path, payload)
 }
 
-func TestShouldAutoPromptNeedsPlatformAsset(t *testing.T) {
+func TestShouldAutoPromptNeedsPlatformAssetAndChecksum(t *testing.T) {
+	valid := strings.Repeat("ab", 32)
 	for _, c := range []struct {
 		info UpdateInfo
 		want bool
 	}{
-		{UpdateInfo{Newer: true, AssetURL: "https://github.com/x/y.zip"}, true},
+		{UpdateInfo{Newer: true, AssetURL: "https://github.com/x/y.zip", SHA256: valid}, true},
+		{UpdateInfo{Newer: true, AssetURL: "https://github.com/x/y.zip"}, false}, // 缺少校验和,不能提示软件内更新
 		{UpdateInfo{Newer: true}, false}, // 新版本只发了其他平台的包
-		{UpdateInfo{Newer: false, AssetURL: "https://github.com/x/y.zip"}, false},
+		{UpdateInfo{Newer: false, AssetURL: "https://github.com/x/y.zip", SHA256: valid}, false},
 	} {
 		if got := c.info.ShouldAutoPrompt(); got != c.want {
 			t.Errorf("ShouldAutoPrompt(%+v) = %v, want %v", c.info, got, c.want)
