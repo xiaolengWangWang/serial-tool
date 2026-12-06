@@ -98,7 +98,7 @@ func (u *UnifiedDB) QueryEventsCursor(ctx context.Context, filter EventFilter) (
 	args := make([]any, 0, 8)
 	if filter.SessionUID != "" { query.WriteString(" AND s.session_uid=?"); args=append(args,filter.SessionUID) }
 	if filter.Direction != "" { query.WriteString(" AND e.direction=?"); args=append(args,filter.Direction) }
-	if filter.ErrorsOnly { query.WriteString(" AND e.status!='SUCCESS'") }
+	if filter.ErrorsOnly { query.WriteString(" AND e.status IN ('ERROR','TIMEOUT','FAILED','REJECTED')") }
 	if filter.FromMS > 0 { query.WriteString(" AND e.created_at>=?"); args=append(args,filter.FromMS) }
 	if filter.ToMS > 0 { query.WriteString(" AND e.created_at<=?"); args=append(args,filter.ToMS) }
 	if filter.Cursor != nil { query.WriteString(" AND e.id<?"); args=append(args,filter.Cursor.EventID) }

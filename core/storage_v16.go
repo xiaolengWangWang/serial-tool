@@ -243,6 +243,13 @@ type UnifiedSession struct {
 	StartedAt  int64
 }
 
+type UnifiedSessionSnapshot struct {
+	Session UnifiedSession
+	State string
+	EndedAt int64
+}
+
+
 // EnsureSession creates the per-volume row for a stable cross-volume session UID.
 // Reusing a UID with different protocol, target or start time is rejected.
 func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) error {
@@ -284,6 +291,62 @@ func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) e
 
 // EndSession marks the session row in this volume as ended. A missing row is
 // reported rather than silently treating a failed session creation as success.
+// SessionSnapshots returns stable session metadata and lifecycle state for volume rollover.
+func (u *UnifiedDB) SessionSnapshots(ctx context.Context) ([]UnifiedSessionSnapshot, error) {
+	if ctx == nil { ctx = context.Background() }
+	var out []UnifiedSessionSnapshot
+	err := u.WithRead(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT session_uid,protocol,transport,target,config_json,
+			started_at,COALESCE(ended_at,0),state FROM sessions ORDER BY started_at,session_uid`)
+		if err != nil { return err }
+		defer rows.Close()
+		for rows.Next() {
+			var item UnifiedSessionSnapshot
+			if err := rows.Scan(&item.Session.UID,&item.Session.Protocol,&item.Session.Transport,
+				&item.Session.Target,&item.Session.ConfigJSON,&item.Session.StartedAt,
+				&item.EndedAt,&item.State); err != nil { return err }
+			out = append(out,item)
+		}
+		return rows.Err()
+	})
+	return out,err
+}
+
+// RestoreSession recreates session identity in a new volume without copying
+// previous-volume counters. Event statistics remain local to each volume.
+func (u *UnifiedDB) RestoreSession(ctx context.Context, snapshot UnifiedSessionSnapshot) error {
+	if ctx == nil { ctx = context.Background() }
+	if snapshot.State == "" { snapshot.State = "OPEN" }
+	switch snapshot.State {
+	case "OPEN":
+		if snapshot.EndedAt != 0 { return errors.New("OPEN 会话不能带 ended_at") }
+	case "CLOSED", "INTERRUPTED":
+		if snapshot.EndedAt <= 0 { return errors.New("已结束会话必须带 ended_at") }
+	default:
+		return fmt.Errorf("不支持的会话状态：%q",snapshot.State)
+	}
+	if err := u.EnsureSession(ctx,snapshot.Session); err != nil { return err }
+	if snapshot.State == "OPEN" { return nil }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	_,err:=u.writer.ExecContext(ctx,`UPDATE sessions SET state=?,ended_at=?
+		WHERE session_uid=?`,snapshot.State,snapshot.EndedAt,snapshot.Session.UID)
+	return err
+}
+
+// InterruptOpenSessions marks sessions left open by a crashed process as interrupted.
+func (u *UnifiedDB) InterruptOpenSessions(ctx context.Context, interruptedAt int64) error {
+	if ctx == nil { ctx = context.Background() }
+	if interruptedAt <= 0 { interruptedAt = time.Now().UTC().UnixMilli() }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	_,err:=u.writer.ExecContext(ctx,`UPDATE sessions SET state='INTERRUPTED',
+		ended_at=COALESCE(ended_at,?) WHERE state='OPEN'`,interruptedAt)
+	return err
+}
+
 func (u *UnifiedDB) EndSession(ctx context.Context, sessionUID string, endedAt int64) error {
 	if ctx == nil { ctx = context.Background() }
 	if strings.TrimSpace(sessionUID) == "" { return errors.New("session_uid 不能为空") }

@@ -14,6 +14,30 @@ import (
 )
 
 
+
+func waitEngineStoreRecorderIdle(t *testing.T, store *EngineStore) {
+	t.Helper()
+	deadline:=time.Now().Add(10*time.Second)
+	for time.Now().Before(deadline) {
+		stats:=store.RecorderStats()
+		if stats.Uncommitted==0&&stats.QueueDepth==0{return}
+		if stats.FailedBatch>0||stats.OutcomeUnknown>0{t.Fatalf("Recorder failed: %+v",stats)}
+		time.Sleep(20*time.Millisecond)
+	}
+	t.Fatalf("Recorder did not become idle: %+v",store.RecorderStats())
+}
+
+func waitVolumeSequence(t *testing.T, store *EngineStore, sequence int64) {
+	t.Helper()
+	deadline:=time.Now().Add(15*time.Second)
+	for time.Now().Before(deadline) {
+		if store.VolumeSequence()>=sequence{return}
+		if err:=store.LastRotationError();err!=nil{t.Fatalf("volume rotation failed: %v",err)}
+		time.Sleep(50*time.Millisecond)
+	}
+	t.Fatalf("volume sequence did not reach %d; current=%d last_error=%v",sequence,store.VolumeSequence(),store.LastRotationError())
+}
+
 func waitEngineRecorderIdle(t *testing.T, engine *Engine) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -224,4 +248,98 @@ func TestEngineDoHTTPRequestPersistsRequestResponseAndRTT(t *testing.T) {
 	if got[1].direction!="RX"||got[1].eventType!="HTTP_RESPONSE"||got[1].requestID!=got[0].requestID||!strings.Contains(string(got[1].payload),"server-reply")||!got[1].rtt.Valid||got[1].rtt.Int64<0{
 		t.Fatalf("HTTP response event = %+v",got[1])
 	}
+}
+
+func TestEngineStoreAutoRotatesAndPreservesCrossVolumeSession(t *testing.T) {
+	dir:=t.TempDir()
+	store,err:=OpenEngineStore(dir);if err!=nil{t.Fatal(err)}
+	store.SetVolumeLimit(1<<20)
+	store.SetCaptureKey("rotate-session-uid")
+	if err:=store.StartSession(string(ModeTCPClient),"127.0.0.1:502","protocol=TCP");err!=nil{t.Fatal(err)}
+	oldPath:=store.Path()
+	large:=make([]byte,2<<20)
+	if err:=store.Record(Packet{
+		ID:"rotate-large-tx",SessionKey:"rotate-session-uid",Timestamp:time.Now().UTC(),
+		Direction:"TX",Transport:"TCP",Endpoint:"127.0.0.1:502",Source:"发送",Data:large,
+	});err!=nil{t.Fatal(err)}
+	waitEngineStoreRecorderIdle(t,store)
+	waitVolumeSequence(t,store,2)
+	newPath:=store.Path()
+	if newPath==oldPath{t.Fatal("volume path did not change after rotation")}
+	if store.StoreUID()==""||store.VolumeID()==""{t.Fatal("new volume identity is empty")}
+	if err:=store.Record(Packet{
+		ID:"rotate-after-rx",SessionKey:"rotate-session-uid",Timestamp:time.Now().UTC(),
+		Direction:"RX",Transport:"TCP",Endpoint:"127.0.0.1:502",Source:"接收",Data:[]byte{9,8,7},
+	});err!=nil{t.Fatal(err)}
+	waitEngineStoreRecorderIdle(t,store)
+	sessions,err:=store.RecentSessions(10);if err!=nil{t.Fatal(err)}
+	if len(sessions)!=1{t.Fatalf("recent sessions after rotation=%d, want 1",len(sessions))}
+	store.EndSession()
+	waitEngineStoreRecorderIdle(t,store)
+	if err:=store.Close();err!=nil{t.Fatal(err)}
+
+	oldDB,err:=sql.Open("sqlite",oldPath);if err!=nil{t.Fatal(err)};defer oldDB.Close()
+	newDB,err:=sql.Open("sqlite",newPath);if err!=nil{t.Fatal(err)};defer newDB.Close()
+	var oldState,newState,oldVolumeID,newPreviousID,oldStoreUID,newStoreUID string
+	var oldSeq,newSeq int64
+	if err:=oldDB.QueryRow("SELECT state,volume_id,store_uid,sequence_no FROM volume_meta WHERE singleton=1").Scan(&oldState,&oldVolumeID,&oldStoreUID,&oldSeq);err!=nil{t.Fatal(err)}
+	if err:=newDB.QueryRow("SELECT state,previous_volume_id,store_uid,sequence_no FROM volume_meta WHERE singleton=1").Scan(&newState,&newPreviousID,&newStoreUID,&newSeq);err!=nil{t.Fatal(err)}
+	if oldState!="SEALED"||newState!="ACTIVE"||oldSeq!=1||newSeq!=2||newPreviousID!=oldVolumeID||newStoreUID!=oldStoreUID{
+		t.Fatalf("volume chain old=%s/%d/%s new=%s/%d prev=%s store=%s",oldState,oldSeq,oldVolumeID,newState,newSeq,newPreviousID,newStoreUID)
+	}
+	var oldLarge,newRX int
+	if err:=oldDB.QueryRow("SELECT COUNT(*) FROM events WHERE event_uid='rotate-large-tx'").Scan(&oldLarge);err!=nil{t.Fatal(err)}
+	if err:=newDB.QueryRow("SELECT COUNT(*) FROM events WHERE event_uid='rotate-after-rx'").Scan(&newRX);err!=nil{t.Fatal(err)}
+	if oldLarge!=1||newRX!=1{t.Fatalf("events across volumes old=%d new=%d",oldLarge,newRX)}
+	var state string
+	var rxCount int
+	if err:=newDB.QueryRow("SELECT state,rx_count FROM sessions WHERE session_uid='rotate-session-uid'").Scan(&state,&rxCount);err!=nil{t.Fatal(err)}
+	if state!="CLOSED"||rxCount!=1{t.Fatalf("restored session state=%s rx_count=%d",state,rxCount)}
+	archive:=filepath.Join(dir,"archives",filepath.Base(oldPath)+".gz")
+	if _,err:=os.Stat(archive);err!=nil{t.Fatalf("sealed volume archive missing: %v",err)}
+	if _,err:=os.Stat(archive+".manifest.json");err!=nil{t.Fatalf("archive manifest missing: %v",err)}
+}
+
+func TestEngineStoreRestartMarksOpenSessionInterrupted(t *testing.T) {
+	dir:=t.TempDir()
+	store,err:=OpenEngineStore(dir);if err!=nil{t.Fatal(err)}
+	store.SetCaptureKey("crashed-session-uid")
+	if err:=store.StartSession(string(ModeTCPClient),"127.0.0.1:503","protocol=TCP");err!=nil{t.Fatal(err)}
+	if err:=store.Record(Packet{ID:"before-crash",SessionKey:"crashed-session-uid",Direction:"TX",Transport:"TCP",Data:[]byte{1}});err!=nil{t.Fatal(err)}
+	waitEngineStoreRecorderIdle(t,store)
+	path:=store.Path()
+	if err:=store.Close();err!=nil{t.Fatal(err)}
+
+	reopened,err:=OpenEngineStore(dir);if err!=nil{t.Fatal(err)}
+	defer reopened.Close()
+	if reopened.Path()!=path{t.Fatalf("reopened active volume path changed: %s != %s",reopened.Path(),path)}
+	var state string
+	var endedAt sql.NullInt64
+	if err:=reopened.db.WithRead(context.Background(),func(tx *sql.Tx)error{
+		return tx.QueryRow("SELECT state,ended_at FROM sessions WHERE session_uid='crashed-session-uid'").Scan(&state,&endedAt)
+	});err!=nil{t.Fatal(err)}
+	if state!="INTERRUPTED"||!endedAt.Valid{t.Fatalf("crashed session state=%s ended_at=%+v",state,endedAt)}
+}
+
+func TestOpenEngineStoreCreatesNextVolumeAfterSealedVolume(t *testing.T) {
+	dir:=t.TempDir()
+	path:=unifiedVolumePath(dir,1)
+	db,err:=OpenUnifiedDBWithIdentity(context.Background(),path,recorder.VolumeIdentity{
+		StoreUID:"store-001",VolumeID:"volume-001",Sequence:1,
+	});if err!=nil{t.Fatal(err)}
+	if err:=db.EnsureSession(context.Background(),UnifiedSession{
+		UID:"session-before-restart",Protocol:"tcp",Transport:"TCP",Target:"127.0.0.1:504",
+		ConfigJSON:`{"mode":"TCP 客户端","parameters":"protocol=TCP"}`,StartedAt:1796472000000,
+	});err!=nil{t.Fatal(err)}
+	if err:=db.Seal(context.Background(),1796473000000);err!=nil{t.Fatal(err)}
+	if err:=db.Close();err!=nil{t.Fatal(err)}
+
+	store,err:=OpenEngineStore(dir);if err!=nil{t.Fatal(err)}
+	defer store.Close()
+	if store.VolumeSequence()!=2||store.StoreUID()!="store-001"{t.Fatalf("new volume sequence=%d store_uid=%s",store.VolumeSequence(),store.StoreUID())}
+	var state string
+	if err:=store.db.WithRead(context.Background(),func(tx *sql.Tx)error{
+		return tx.QueryRow("SELECT state FROM sessions WHERE session_uid='session-before-restart'").Scan(&state)
+	});err!=nil{t.Fatal(err)}
+	if state!="INTERRUPTED"{t.Fatalf("restored session state=%s, want INTERRUPTED",state)}
 }

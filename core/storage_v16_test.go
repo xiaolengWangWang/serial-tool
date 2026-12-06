@@ -140,3 +140,64 @@ func TestUnifiedSessionLifecycleAndRecentProfiles(t *testing.T) {
 		t.Fatalf("recent session profile = %+v", recent)
 	}
 }
+
+func TestSessionSnapshotsRestoreLifecycleWithoutCopyingVolumeCounters(t *testing.T) {
+	ctx := context.Background()
+	first := openTestUnifiedDB(t, filepath.Join(t.TempDir(), "first.sqlite3"))
+	if err := first.EnsureSession(ctx, UnifiedSession{
+		UID:"session-open",Protocol:"tcp",Transport:"TCP",Target:"127.0.0.1:502",
+		ConfigJSON:`{"mode":"TCP 客户端","parameters":"protocol=TCP"}`,StartedAt:1796472000000,
+	}); err != nil { t.Fatal(err) }
+	if err := first.EnsureSession(ctx, UnifiedSession{
+		UID:"session-closed",Protocol:"serial",Transport:"SERIAL",Target:"COM4",
+		ConfigJSON:`{"mode":"串口","parameters":"baud=9600"}`,StartedAt:1796471000000,
+	}); err != nil { t.Fatal(err) }
+	if err := first.EndSession(ctx,"session-closed",1796471100000); err != nil { t.Fatal(err) }
+	result,err:=first.writer.ExecContext(ctx,`INSERT INTO events(event_uid,session_id,direction,event_type,status,created_at,payload_len,summary)
+		SELECT 'snapshot-event',id,'RX','FRAME','SUCCESS',1796471000100,3,'closed session frame'
+		FROM sessions WHERE session_uid='session-closed'`)
+	if err!=nil{t.Fatal(err)}
+	eventID,err:=result.LastInsertId();if err!=nil{t.Fatal(err)}
+	if _,err:=first.writer.ExecContext(ctx,`INSERT INTO event_payloads(event_id,raw_bytes) VALUES(?,?)`,eventID,[]byte{1,2,3});err!=nil{t.Fatal(err)}
+	meta,err:=first.VolumeMetadata(ctx);if err!=nil{t.Fatal(err)}
+	snapshots,err:=first.SessionSnapshots(ctx);if err!=nil{t.Fatal(err)}
+	if len(snapshots)!=2{t.Fatalf("snapshots=%d, want 2",len(snapshots))}
+	if err:=first.Close();err!=nil{t.Fatal(err)}
+
+	second,err:=OpenUnifiedDBWithIdentity(ctx,filepath.Join(t.TempDir(),"second.sqlite3"),recorder.VolumeIdentity{
+		StoreUID:meta.StoreUID,Sequence:2,PreviousVolumeID:meta.VolumeID,
+	});if err!=nil{t.Fatal(err)}
+	defer second.Close()
+	for _,snapshot:=range snapshots{if err:=second.RestoreSession(ctx,snapshot);err!=nil{t.Fatal(err)}}
+	restored,err:=second.SessionSnapshots(ctx);if err!=nil{t.Fatal(err)}
+	if len(restored)!=2{t.Fatalf("restored snapshots=%d, want 2",len(restored))}
+	byUID:=map[string]UnifiedSessionSnapshot{}
+	for _,snapshot:=range restored{byUID[snapshot.Session.UID]=snapshot}
+	if byUID["session-open"].State!="OPEN"||byUID["session-open"].EndedAt!=0{
+		t.Fatalf("open session state not preserved: %+v",byUID["session-open"])
+	}
+	if byUID["session-closed"].State!="CLOSED"||byUID["session-closed"].EndedAt!=1796471100000{
+		t.Fatalf("closed session state not preserved: %+v",byUID["session-closed"])
+	}
+	var copiedEventCount int
+	if err:=second.WithRead(ctx,func(tx *sql.Tx)error{return tx.QueryRow("SELECT COUNT(*) FROM events").Scan(&copiedEventCount)});err!=nil{t.Fatal(err)}
+	if copiedEventCount!=0{t.Fatalf("old events were copied into new volume: %d",copiedEventCount)}
+	var copiedPayloadBytes int64
+	if err:=second.WithRead(ctx,func(tx *sql.Tx)error{return tx.QueryRow("SELECT payload_bytes FROM volume_meta WHERE singleton=1").Scan(&copiedPayloadBytes)});err!=nil{t.Fatal(err)}
+	if copiedPayloadBytes!=0{t.Fatalf("old payload bytes copied into new volume: %d",copiedPayloadBytes)}
+}
+
+func TestInterruptOpenSessionsMarksCrashRecoveryState(t *testing.T) {
+	ctx:=context.Background()
+	db:=openTestUnifiedDB(t,filepath.Join(t.TempDir(),"interrupt.sqlite3"))
+	if err:=db.EnsureSession(ctx,UnifiedSession{
+		UID:"crashed-session",Protocol:"tcp",Transport:"TCP",Target:"127.0.0.1:502",
+		ConfigJSON:"{}",StartedAt:1796472000000,
+	});err!=nil{t.Fatal(err)}
+	interruptedAt:=int64(1796473000000)
+	if err:=db.InterruptOpenSessions(ctx,interruptedAt);err!=nil{t.Fatal(err)}
+	snapshots,err:=db.SessionSnapshots(ctx);if err!=nil{t.Fatal(err)}
+	if len(snapshots)!=1||snapshots[0].State!="INTERRUPTED"||snapshots[0].EndedAt!=interruptedAt{
+		t.Fatalf("interrupted session snapshot = %+v",snapshots)
+	}
+}
