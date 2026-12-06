@@ -414,15 +414,21 @@ func (s *EngineStore) EndSessionID(handle int64) {
 }
 
 func (s *EngineStore) loadSettings() error {
-	data, err := os.ReadFile(s.settingsPath)
+	data, err := readBoundedRegularFile(s.settingsPath, 1<<20)
 	if os.IsNotExist(err) || (err == nil && len(data) == 0) {
 		s.settings = make(map[string]string)
 		return nil
 	}
-	if err != nil { return err }
+	if err != nil {
+		return fmt.Errorf("读取新版设置文件失败：%w", err)
+	}
 	var settings map[string]string
-	if err := json.Unmarshal(data, &settings); err != nil { return fmt.Errorf("解析 %s：%w", filepath.Base(s.settingsPath), err) }
-	if settings == nil { settings = make(map[string]string) }
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return fmt.Errorf("解析 %s：%w", filepath.Base(s.settingsPath), err)
+	}
+	if settings == nil {
+		settings = make(map[string]string)
+	}
 	s.settings = settings
 	return nil
 }
@@ -454,13 +460,30 @@ func (s *EngineStore) SetSetting(key, value string) error {
 	s.settings[key] = value
 	data, err := json.MarshalIndent(s.settings, "", "  ")
 	if err != nil { return err }
-	tmp := s.settingsPath + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil { return err }
-	if _, err = f.Write(data); err != nil { _ = f.Close(); _ = os.Remove(tmp); return err }
-	if err = f.Sync(); err != nil { _ = f.Close(); _ = os.Remove(tmp); return err }
-	if err = f.Close(); err != nil { _ = os.Remove(tmp); return err }
-	if err = os.Rename(tmp, s.settingsPath); err != nil { _ = os.Remove(tmp); return err }
+	f, err := os.CreateTemp(s.dir, ".commbox-settings-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.settingsPath); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -638,7 +661,7 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 }
 
 func digestFailedBatchSidecar(path string) (string, error) {
-	file, err := os.Open(path)
+	file, err := openRegularFile(path)
 	if err != nil {
 		return "", err
 	}

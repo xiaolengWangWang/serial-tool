@@ -214,6 +214,64 @@ func TestEngineUsesV2DatabaseAndLeavesLegacyCaptureDatabaseUntouched(t *testing.
 	}
 }
 
+func TestEngineStoreSettingsRejectsSymlinkAndOversizedFiles(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		original := []byte("{\"outside\":\"must-not-be-read-or-modified\"}")
+		if err := os.WriteFile(outside, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, engineSettingsName)); err != nil {
+			t.Skipf("symlink creation is unavailable: %v", err)
+		}
+		if _, err := OpenEngineStore(dir); err == nil {
+			t.Fatal("EngineStore accepted a settings symlink")
+		}
+		got, err := os.ReadFile(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(original) {
+			t.Fatal("external settings target was modified")
+		}
+	})
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, engineSettingsName)
+		if err := os.WriteFile(path, make([]byte, (1<<20)+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenEngineStore(dir); err == nil {
+			t.Fatal("EngineStore accepted a settings file above the 1 MiB limit")
+		}
+	})
+}
+
+func TestEngineStoreSettingsTempSymlinkCannotOverwriteExternalFile(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	defer store.Close()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	original := []byte("keep external file intact")
+	if err := os.WriteFile(outside, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempLink := store.settingsPath + ".tmp"
+	if err := os.Symlink(outside, tempLink); err != nil {
+		t.Skipf("symlink creation is unavailable: %v", err)
+	}
+	if err := store.SetSetting("theme", "soft"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("external temp symlink target was modified: %q", got)
+	}
+}
+
 func TestEngineStoreSettingsUseSeparateVersionedJSON(t *testing.T) {
 	store:=openEngineStoreForTest(t)
 	if err:=store.SetSetting("deepseek.model","test-model");err!=nil{t.Fatal(err)}
