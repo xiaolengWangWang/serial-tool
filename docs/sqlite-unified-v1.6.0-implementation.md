@@ -140,41 +140,72 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 ## 七、五平台构建与性能验收记录
 
-### 构建和自动化测试
+### 自动化测试与构建
 
-- 五平台构建：[47609559198 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559198)。
-- SQLite 全平台 CI：[47609559220 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559220)。
+- 最新 SQLite CI：[47611755540 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755540)。
+- 最新五平台构建：[47611755490 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755490)。
 - Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...` 通过。
 - Windows：`go test -count=1 -timeout=10m ./...` 通过。
 - macOS：桌面 Bridge 编译通过。
-- Windows 完整 ZIP 与 GUI ZIP 的 SHA-256 清单校验通过；Linux AMD64/ARM64 ELF 架构和 tar.gz 内容校验通过；macOS Intel/Apple Silicon DMG 构建成功。
-- 13 卷连续切换、跨卷时间顺序查询、归档清单、失败批次跨卷恢复、205 条分批恢复和幂等重复执行测试通过。
+- Windows、Linux AMD64/ARM64、macOS Intel/Apple Silicon 构建均通过。
+- macOS Intel 和 Apple Silicon DMG 均完成挂载、App 主程序、Info.plist 版本、Applications 链接和代码签名检查。
+- 13 卷/12 次连续切卷、跨卷查询、失败批次恢复、205 条分批恢复、重复执行幂等和 UID 并发唯一性测试通过。
 
-### Recorder 分层基准
+### 批量写入优化
 
-基准命令：Go 1.26.0，Linux AMD64，`-benchtime=10s -count=5`。
+`InsertEventsBatch` 已改为：
 
-| Runner CPU | Recorder 端到端五次样本（events/s） | 中位数 |
+- 一个多行 `INSERT INTO events ... RETURNING id,event_uid`。
+- 一个多行 `INSERT INTO event_payloads`。
+- 仍在同一事务中提交。
+- 保留会话一致性校验、唯一约束、外键、统计触发器、FTS、WAL 和原有回滚语义。
+
+最新 Intel Xeon 6975P Runner 的 SQLite 100 条批量写入吞吐为 37,814～38,188 events/s。该结果与不同型号 Runner 的旧基线不构成严格同机 A/B，但分层 Profile 显示逐条 SQL dispatch 已被明显减少。
+
+### 事件 UID 优化
+
+`newUnifiedEventUID` 现在每个进程启动时只读取一次 128 位随机起点，之后使用线程安全的 128 位递增序列；输出仍是原来的 32 位小写十六进制字符串。
+
+- 16 个并发生产者共生成 16,384 个 UID，无重复。
+- UID 格式和数据库字段长度保持不变。
+- 三次 UID 微基准：36.04～36.71 ns/op，32 B/op，1 alloc/op。
+- 避免每条事件都调用 `crypto/rand.Read`。
+
+### Recorder 最新性能实测
+
+最新 CI：Intel Xeon 6975P-C，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
+
+| 测试 | 五次结果（events/s） | 中位数 |
 | --- | --- | ---: |
-| AMD EPYC 9V45 96-Core（Run 47608766825） | 16,383 / 13,782 / 16,098 / 16,320 / 16,239 | 16,239 |
-| AMD EPYC 7763 64-Core（Run 47609559220） | 7,476 / 7,418 / 7,403 / 7,451 / 7,415 | 7,418 |
+| Recorder 端到端 | 31,710 / 36,736 / 36,650 / 36,848 / 36,888 | 36,736 |
+| Recorder 入队 | 3,434,368 / 3,457,264 / 3,388,288 / 3,432,915 / 3,268,943 | 3,432,915 |
+| SQLite 100 条批量写入 | 37,814 / 37,973 / 38,188 / 37,886 / 37,937 | 37,937 |
 
-最新 EPYC 7763 Runner 的分层数据：
+20 秒 CPU Profile 的端到端吞吐为 37,004 events/s。UID 微基准及 Profile 均通过。
 
-- Recorder 入队：2,287,392～2,420,204 events/s。
-- SQLite 100 条批量事务：12,280～12,333 events/s。
-- Recorder 端到端：7,403～7,476 events/s；平均 7,432.6，中位数 7,418。
+### 跨 Runner 性能边界
 
-**结论：10,000 events/s 尚不能认定为跨环境稳定达标。** 同一基准工作流分配到不同 Runner CPU 后吞吐差异明显；不能用较快 Runner 的单次结果代替现场性能，也不能仅凭较慢 Runner 的结果断言代码发生回归。当前已在 CI 增加 Recorder CPU 与内存分配 profile，进一步定位后再决定是否优化写入路径及明确发布性能基准硬件。
+历史基准显示不同 GitHub Runner CPU 型号下吞吐差异明显：
+
+| Runner CPU / 代码阶段 | Recorder 五次样本（events/s） | 中位数 |
+| --- | --- | ---: |
+| EPYC 7763，逐条 SQL、每事件随机 UID | 7,476 / 7,418 / 7,403 / 7,451 / 7,415 | 7,418 |
+| EPYC 9V74，多行 SQL、每事件随机 UID | 7,094 / 7,292 / 8,816 / 9,993 / 8,401 | 8,401 |
+| EPYC 9V45，多行 SQL、每事件随机 UID | 12,032 / 14,736 / 14,741 / 15,180 / 15,936 | 14,741 |
+| Intel Xeon 6975P，多行 SQL、进程序列 UID | 31,710 / 36,736 / 36,650 / 36,848 / 36,888 | 36,736 |
+
+**性能结论：** 最新 Intel Runner 五次均超过 10,000 events/s；历史 AMD Runner 在 UID 优化前低于目标。当前尚无 UID 优化后同一 AMD 型号的复测数据，因此不能宣称 10,000 events/s 已跨硬件稳定达标。后续应在明确的参考硬件上建立可重复的发布基准。
+
+UID 优化后 CPU Profile 中，Linux `Syscall6` 样本占比从此前约 25% 降至 5.27%；SQLite VDBE 执行仍是主要热点。后续性能工作不得通过降低同步级别或跳过持久化来换吞吐。
 
 ## 八、剩余正式发布准入门槛
 
-1. Windows 与 macOS 交互式桌面环境完成启动、数据库分析、诊断 ZIP 导出、失败批次恢复和正常关闭实机冒烟测试。
+1. Windows 和 macOS 实际桌面环境完成启动、数据库多卷分析、诊断 ZIP 导出、失败批次恢复和正常关闭实机冒烟测试。
 2. 真实串口设备或硬件 loopback 完成 TX/RX 连续收发、断线重连及事件持久化验证。
-3. 在生产 50 MiB 阈值下进行小时级持续运行和多会话、多卷压力测试；当前 13 卷自动化压力测试不替代现场长时间测试。
-4. 使用真实失败批次 sidecar 做一次人工恢复演练，核对已提交跳过、缺失事件补入、原始 sidecar 保留及恢复报告。
-5. 完成不同 CPU/磁盘环境的 Recorder profile 分析，明确 10,000 events/s 是否为硬性发布门槛及其参考硬件；不降低持久性换取吞吐。
-6. 完成独立代码审查。当前无独立审查结论，作者自检不能代替审查。
-7. 所有准入项通过后，才将 PR #7 从 Draft 转为 Ready；随后单独审查并合并 main。合并后再执行正式 Tag、五平台 Release 构建和安装包验收。
+3. 在生产 50 MiB 阈值下进行小时级持续运行、多会话、多卷现场压力测试；当前 13 卷自动化压力测试不替代现场长时间测试。
+4. 使用真实失败批次 sidecar 完成人工恢复演练，核对已提交跳过、缺失事件补入、原始 sidecar 保留和恢复结果。
+5. 在明确的参考硬件上完成 UID 优化后的重复性能测试，确认 10,000 events/s 是否为硬性发布门槛。
+6. 完成独立代码审查；作者自检不能代替独立审查。
+7. 上述准入项全部通过后，才将 PR #7 从 Draft 转为 Ready；审查后合并 main，再单独执行正式 Tag、五平台 Release 构建和安装包验收。
 
 正式 GitHub Release、正式 Tag 和 main 合并目前均未执行。
