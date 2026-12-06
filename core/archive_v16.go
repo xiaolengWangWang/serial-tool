@@ -247,11 +247,11 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 		return ArchiveManifest{}, err
 	}
 	if !archiveExists {
-		if err := os.Rename(tempPath, archive); err != nil {
+		if err := publishFileNoReplace(tempPath, archive); err != nil {
 			return ArchiveManifest{}, err
 		}
 	}
-	if err := os.Rename(manifestTempPath, archive+".manifest.json"); err != nil {
+	if err := publishFileNoReplace(manifestTempPath, archive+".manifest.json"); err != nil {
 		// Managed archive retries can verify an already published gzip
 		// and reconstruct the manifest.
 		if !recoverManifest {
@@ -313,6 +313,6 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	}
 	if err:=check.Close();err!=nil{return ArchiveManifest{},err}
 	if err:=os.Chmod(tempPath,0o600);err!=nil{return ArchiveManifest{},err}
-	if err:=os.Rename(tempPath,target);err!=nil{return ArchiveManifest{},err}
+	if err:=publishFileNoReplace(tempPath,target);err!=nil{return ArchiveManifest{},err}
 	return manifest,nil
 }

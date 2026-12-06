@@ -32,6 +32,17 @@ func openRegularFile(path string) (*os.File, error) {
 	return file, nil
 }
 
+
+// publishFileNoReplace atomically publishes a completed temporary file without
+// replacing an existing destination. The caller remains responsible for
+// removing the temporary name; both paths must be on the same filesystem.
+func publishFileNoReplace(tempPath, destinationPath string) error {
+	if err := os.Link(tempPath, destinationPath); err != nil {
+		return fmt.Errorf("原子发布文件失败（目标不得覆盖）：%w", err)
+	}
+	return nil
+}
+
 // readBoundedRegularFile reads a regular file with an in-read byte cap.
 func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
 	if limit <= 0 {
