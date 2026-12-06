@@ -3,9 +3,9 @@
 - 记录日期：2026-12-06
 - 仓库：xiaolengWangWang/serial-tool
 - 分支：`feature/sqlite-unified-v1.6.0-implementation`
-- 已完成自动化验收的代码提交：`c550857a62651abb3d2170a4cc7ab1eccfb67006`（之后提交仅同步验收文档）
+- 最新自动化验证代码提交：`5ad7e616ae9de1e8d2cf8be3bb6ded5e085972b8`
 - Draft PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)
-- SQLite CI：[47603775159 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775159)
+- 最新 SQLite CI 与分层基准：[47605999119 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47605999119)
 - 五平台构建：[47603775142 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775142)
 
 ## 1. SQLite v1.6.0 自动化验收
@@ -20,27 +20,40 @@
 | 50 MiB 生产阈值自动切卷回归测试 | 通过 |
 | 诊断包导出期间并发写入回归测试 | 通过 |
 
-本轮新增的 `TestEngineStoreAutoRotatesAtProduction50MiBThreshold` 使用 52 MiB 载荷，验证真实默认阈值下的切卷、旧卷数据完整性、新旧卷链路、跨卷会话 UID、分卷本地计数及归档清单。
+`TestEngineStoreAutoRotatesAtProduction50MiBThreshold` 使用 52 MiB 载荷，验证真实默认阈值下的切卷、旧卷数据完整性、新旧卷链路、跨卷会话 UID、分卷本地计数及归档清单。
 
-本轮还修复了诊断包导出期间持有 `EngineStore.mu` 读锁过久的问题。现在只在复制诊断快照时短暂持锁；诊断导出期间普通通信写入可以继续进入 WAL。新增并发回归测试已在 Linux Race 和 Windows 测试中通过。关闭数据库时也通过 `rotationMu` 与诊断导出串行化，避免导出期间关闭数据库连接。
+诊断包导出期间不再长时间持有 `EngineStore.mu` 读锁；复制诊断快照时短暂持锁，导出期间普通通信写入可继续进入 WAL。并发回归测试已在 Linux Race 和 Windows 测试中通过。关闭数据库时通过 `rotationMu` 与诊断导出串行化，避免导出期间关闭数据库连接。
 
-## 2. Recorder 性能实测
+## 2. Recorder 分层性能实测
 
-CI 使用 `-benchtime=10s -count=5`，最新五次结果：
+最新 CI：`47605999119`，Linux AMD64 / Go 1.26.0，命令使用 `-benchtime=10s -count=5`。
+
+### Recorder 端到端（入队至持久化）
 
 | 样本 | 吞吐 |
 | --- | ---: |
-| 1 | 7,910 events/s |
-| 2 | 9,871 events/s |
-| 3 | 9,893 events/s |
-| 4 | 9,982 events/s |
-| 5 | 10,151 events/s |
+| 1 | 10,091 events/s |
+| 2 | 10,648 events/s |
+| 3 | 10,679 events/s |
+| 4 | 10,732 events/s |
+| 5 | 11,585 events/s |
 
-- 中位数：9,893 events/s
-- 平均值：9,561 events/s
-- 五次中有四次接近或达到 10,000 events/s，但整体中位数仍低于 10,000。
+- 中位数：**10,679 events/s**
+- 平均值：**10,747 events/s**
+- 最低值：**10,091 events/s**
+- 五次均超过 10,000 events/s，本次 Linux CI 基准达到 10,000 events/s 验收线。
 
-因此，本轮只确认基准测试稳定可运行，**不将 10,000 events/s 目标标记为通过**。如 10,000 events/s 是硬性发布门槛，需要继续进行性能剖析和优化；不能用单次超过目标的结果代替稳定达标。
+### 分层诊断数据
+
+| 测试 | 五次结果 | 说明 |
+| --- | --- | --- |
+| Recorder Enqueue | 3,369,704～3,893,991 events/s | 内存队列、生产者同步与载荷所有权复制 |
+| SQLite 100 条批量事务 | 19,853～20,846 events/s | 独立数据库批量写入路径 |
+| Recorder Commit Throughput | 10,091～11,585 events/s | 完整入队到持久化路径 |
+
+分层结果显示，内存入队能力和独立 SQLite 批量事务能力均高于 Recorder 端到端吞吐。后续性能分析应重点关注 Recorder 消费、批次组装、提交调度与关闭排空路径；不得通过降低持久性、跳过同步或丢弃事件提高吞吐。
+
+此前 CI 的五次中位数为 9,893 events/s，低于目标。该历史结果保留作为性能改进基线；本节以更新后的 `47605999119` 为最新结果。当前只确认 Linux CI 这一基准环境达标，不推断 Windows/macOS 或现场硬件也具有相同吞吐。
 
 ## 3. 五平台构建产物
 
@@ -88,15 +101,22 @@ GitHub Actions 五个平台均成功，以下 SHA-256 为下载后的 Artifact Z
 2. 真实串口设备或硬件 loopback 收发测试。
 3. 生产 50 MiB 阈值下长时间、多卷连续压力测试，不以单次 52 MiB 切卷测试替代。
 4. 失败批次 sidecar 人工核对与恢复流程验证；提交结果不确定时禁止盲目重放。
-5. Recorder 性能目标确认：当前五次中位数 9,893 events/s，10,000 events/s 尚未稳定达标。
+5. 在 Windows/macOS 与现场目标硬件补充性能基准，验证不同平台的吞吐与持续稳定性。
 6. 完成独立代码审查。当前只能记录作者自检，不能冒充独立审查结论。
 
 ## 6. 发布状态
 
 - SQLite v1.6.0 自动化 CI：通过。
+- Linux Race、Windows 测试、macOS Bridge：通过。
+- Linux Recorder 端到端五次基准：全部超过 10,000 events/s。
 - 50 MiB 自动切卷与诊断并发写入回归：通过。
 - 五平台构建：通过。
 - Windows ZIP 内容与 SHA-256：通过。
+- Windows/macOS GUI 实机验收：未完成。
+- 真实串口 loopback：未完成。
+- 长时间多卷压力测试：未完成。
+- 失败批次 sidecar 人工恢复验收：未完成。
+- 独立代码审查：未完成。
 - 正式 GitHub Release：未创建。
 - 正式 Tag：未创建。
 - main 合并：未执行。
