@@ -93,6 +93,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Generate Windows VERSIONINFO resources
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1
       - name: Verify unified SQLite driver
         shell: pwsh
         run: |
@@ -101,3 +104,7 @@ jobs:
         run: go mod tidy -diff
       - name: Go tests
         run: go test -count=1 -timeout=10m ./...
+      - name: Restore tracked Windows VERSIONINFO resources
+        if: always()
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1 -Restore
