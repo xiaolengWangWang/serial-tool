@@ -214,6 +214,64 @@ func TestEngineUsesV2DatabaseAndLeavesLegacyCaptureDatabaseUntouched(t *testing.
 	}
 }
 
+func TestEngineStoreSettingsRejectsSymlinkAndOversizedFiles(t *testing.T) {
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		original := []byte("{\"outside\":\"must-not-be-read-or-modified\"}")
+		if err := os.WriteFile(outside, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, engineSettingsName)); err != nil {
+			t.Skipf("symlink creation is unavailable: %v", err)
+		}
+		if _, err := OpenEngineStore(dir); err == nil {
+			t.Fatal("EngineStore accepted a settings symlink")
+		}
+		got, err := os.ReadFile(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(original) {
+			t.Fatal("external settings target was modified")
+		}
+	})
+	t.Run("oversized", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, engineSettingsName)
+		if err := os.WriteFile(path, make([]byte, (1<<20)+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenEngineStore(dir); err == nil {
+			t.Fatal("EngineStore accepted a settings file above the 1 MiB limit")
+		}
+	})
+}
+
+func TestEngineStoreSettingsTempSymlinkCannotOverwriteExternalFile(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	defer store.Close()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	original := []byte("keep external file intact")
+	if err := os.WriteFile(outside, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempLink := store.settingsPath + ".tmp"
+	if err := os.Symlink(outside, tempLink); err != nil {
+		t.Skipf("symlink creation is unavailable: %v", err)
+	}
+	if err := store.SetSetting("theme", "soft"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("external temp symlink target was modified: %q", got)
+	}
+}
+
 func TestEngineStoreSettingsUseSeparateVersionedJSON(t *testing.T) {
 	store:=openEngineStoreForTest(t)
 	if err:=store.SetSetting("deepseek.model","test-model");err!=nil{t.Fatal(err)}
@@ -493,6 +551,152 @@ func TestWriteFailedBatchSidecarRefusesToOverwriteExistingFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temporary sidecar was not cleaned up: %v", err)
+	}
+}
+
+
+func TestEngineStoreCloseCanRetryAfterRecorderTimeout(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	release := make(chan struct{})
+	released := false
+	releaseWriter := func() {
+		if !released {
+			close(release)
+			released = true
+		}
+	}
+	t.Cleanup(func() {
+		releaseWriter()
+		if !closed {
+			_ = store.Close()
+		}
+	})
+
+	if err := store.recorder.Close(context.Background()); err != nil {
+		t.Fatalf("close initial idle Recorder: %v", err)
+	}
+	writeStarted := make(chan struct{}, 1)
+	store.recorder = newUnifiedRecorder(func(ctx context.Context, batch []UnifiedEvent) error {
+		select {
+		case writeStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+
+	store.SetCaptureKey("retry-close-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5511", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Recorder did not start the injected blocked write")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	closeErr := store.closeWithContext(ctx)
+	cancel()
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "超时") {
+		t.Fatalf("first close error = %v, want a timeout", closeErr)
+	}
+	if store.closeComplete {
+		t.Fatal("timed-out close marked the EngineStore complete")
+	}
+	if _, err := os.Stat(store.lease.Name()); err != nil {
+		t.Fatalf("Lease was released after a timed-out Recorder drain: %v", err)
+	}
+	if err := store.db.WithRead(context.Background(), func(tx *sql.Tx) error {
+		var state string
+		return tx.QueryRow("SELECT state FROM volume_meta WHERE singleton=1").Scan(&state)
+	}); err != nil {
+		t.Fatalf("database was closed after a timed-out Recorder drain: %v", err)
+	}
+
+	releaseWriter()
+	select {
+	case <-store.recorder.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Recorder did not finish after the blocked write was released")
+	}
+	if err := store.closeWithContext(context.Background()); err != nil {
+		t.Fatalf("second close did not complete: %v", err)
+	}
+	closed = true
+	if !store.closeComplete {
+		t.Fatal("successful retry did not mark the EngineStore closed")
+	}
+	if _, err := os.Stat(store.lease.Name()); !os.IsNotExist(err) {
+		t.Fatalf("Lease remains after successful retry: %v", err)
+	}
+}
+
+func TestWriteFailedBatchSidecarEnforcesByteLimitAndCleansTemp(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestUnifiedDB(t, filepath.Join(dir, "sidecar-limit-source.sqlite3"))
+	defer db.Close()
+
+	const createdAt int64 = 1796472000123
+	events := []UnifiedEvent{failedBatchRecoveryTestEvent("sidecar-limit-event", "TX", createdAt)}
+	name := "commbox-failed-batch-1796472000123.json"
+	path := filepath.Join(dir, name)
+	tempPath := path + ".tmp"
+
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, 1); err == nil {
+		t.Fatal("sidecar writer accepted an event beyond the injected one-byte limit")
+	}
+	for _, candidate := range []string{path, tempPath} {
+		if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+			t.Fatalf("over-limit write left a published or temporary file %s: %v", candidate, err)
+		}
+	}
+
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, 1<<20); err != nil {
+		t.Fatalf("write sidecar to determine exact encoded size: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualSize := info.Size()
+	estimatedEventSize, err := estimateFailedBatchEventJSONBytes(events[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The writer deliberately uses a conservative per-event allocation bound.
+	// The smallest accepted limit is therefore max(actual encoded size, estimate).
+	boundaryLimit := max(actualSize, estimatedEventSize)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, boundaryLimit); err != nil {
+		t.Fatalf("sidecar at its effective minimum byte limit was rejected: %v", err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > boundaryLimit {
+		t.Fatalf("sidecar size = %d, exceeds accepted limit %d", info.Size(), boundaryLimit)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, boundaryLimit-1); err == nil {
+		t.Fatal("sidecar writer accepted a limit below its effective minimum")
+	}
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("below-limit write left a temporary file: %v", err)
 	}
 }
 

@@ -199,7 +199,7 @@ jobs:
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.hardware_acceptance_confirmed && startsWith(github.ref, 'refs/heads/release/commbox-v') && (inputs.scope == 'desktop' || inputs.scope == 'all') && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'desktop' || (inputs.scope == 'all' && needs.android.result == 'success')) }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.hardware_acceptance_confirmed && startsWith(github.ref, 'refs/heads/release/commbox-v') && needs.build.result == 'success' && needs.race.result == 'success' && ((inputs.scope == 'windows' && needs.android.result == 'skipped') || (inputs.scope == 'windows-android' && needs.android.result == 'success') || (inputs.scope == 'desktop' && needs.android.result == 'skipped') || (inputs.scope == 'all' && needs.android.result == 'success')) }}
     needs: [build, race, android]
     runs-on: ubuntu-24.04
     permissions:

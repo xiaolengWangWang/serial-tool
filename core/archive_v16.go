@@ -18,6 +18,8 @@ import (
 )
 
 const DefaultArchiveRestoreLimit int64 = 1 << 30
+const maxArchiveRestoreOverhead int64 = 1 << 20
+const maxInt64Value int64 = 1<<63 - 1
 
 type ArchiveManifest struct {
 	FormatVersion  int    `json:"format_version"`
@@ -33,9 +35,36 @@ type ArchiveManifest struct {
 }
 
 func hashFile(path string) (string,int64,error) {
-	f,err:=os.Open(path);if err!=nil{return "",0,err};defer f.Close()
+	f,err:=openRegularFile(path);if err!=nil{return "",0,err};defer f.Close()
 	h:=sha256.New();n,err:=io.Copy(h,f);if err!=nil{return "",n,err}
 	return hex.EncodeToString(h.Sum(nil)),n,nil
+}
+
+func hashFileWithContext(ctx context.Context, path string, limit int64) (string, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit < 0 {
+		return "", 0, fmt.Errorf("归档文件读取上限无效：%d", limit)
+	}
+	file, err := openRegularFile(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	var source io.Reader = file
+	if limit < maxInt64Value {
+		source = io.LimitReader(file, limit+1)
+	}
+	size, err := copyWithContext(ctx, hash, source)
+	if err != nil {
+		return "", size, err
+	}
+	if size > limit {
+		return "", size, fmt.Errorf("归档压缩文件超过读取上限 %d 字节", limit)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), size, nil
 }
 
 func copyWithContext(ctx context.Context,dst io.Writer,src io.Reader)(int64,error) {
@@ -143,7 +172,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 	var size int64
 	tempPath := archive
 	if archiveExists {
-		sourceSHA, size, err = hashFile(source)
+		sourceSHA, size, err = hashFileWithContext(ctx, source, maxInt64Value)
 		if err != nil {
 			return ArchiveManifest{}, err
 		}
@@ -159,7 +188,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			temp.Close()
 			return ArchiveManifest{}, err
 		}
-		src, err := os.Open(source)
+		src, err := openRegularFile(source)
 		if err != nil {
 			gz.Close()
 			temp.Close()
@@ -189,7 +218,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			return ArchiveManifest{}, err
 		}
 
-		sourceSHA, size, err = hashFile(source)
+		sourceSHA, size, err = hashFileWithContext(ctx, source, maxInt64Value)
 		if err != nil {
 			return ArchiveManifest{}, err
 		}
@@ -197,11 +226,11 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			return ArchiveManifest{}, errors.New("归档期间源数据库发生变化，已取消发布")
 		}
 	}
-	archiveSHA, _, err := hashFile(tempPath)
+	archiveSHA, _, err := hashFileWithContext(ctx, tempPath, maxInt64Value)
 	if err != nil {
 		return ArchiveManifest{}, err
 	}
-	verifyFile, err := os.Open(tempPath)
+	verifyFile, err := openRegularFile(tempPath)
 	if err != nil {
 		return ArchiveManifest{}, err
 	}
@@ -247,16 +276,14 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 		return ArchiveManifest{}, err
 	}
 	if !archiveExists {
-		if err := os.Rename(tempPath, archive); err != nil {
+		if err := publishFileNoReplace(tempPath, archive); err != nil {
 			return ArchiveManifest{}, err
 		}
 	}
-	if err := os.Rename(manifestTempPath, archive+".manifest.json"); err != nil {
-		// Managed archive retries can verify an already published gzip
-		// and reconstruct the manifest.
-		if !recoverManifest {
-			_ = os.Remove(archive)
-		}
+	if err := publishFileNoReplace(manifestTempPath, archive+".manifest.json"); err != nil {
+		// Keep the already-published gzip. A later managed retry can
+		// verify it and reconstruct the missing manifest. Removing the path
+		// here could race with another process that has started recovery.
 		return ArchiveManifest{}, err
 	}
 	return manifest, nil
@@ -267,25 +294,38 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxBytes int64)(ArchiveManifest,error) {
 	if ctx==nil{ctx=context.Background()}
 	if maxBytes<=0{maxBytes=DefaultArchiveRestoreLimit}
+	if maxBytes == maxInt64Value {
+		return ArchiveManifest{}, errors.New("归档解压上限过大")
+	}
 	archive,err:=filepath.Abs(archivePath);if err!=nil{return ArchiveManifest{},err}
 	archiveInfo,err:=os.Lstat(archive);if err!=nil{return ArchiveManifest{},err};if !archiveInfo.Mode().IsRegular(){return ArchiveManifest{},errors.New("归档必须是普通文件")}
+	overhead := maxBytes / 100
+	if overhead < maxArchiveRestoreOverhead {
+		overhead = maxArchiveRestoreOverhead
+	}
+	maxArchiveBytes := maxInt64Value
+	if maxBytes <= maxInt64Value-overhead {
+		maxArchiveBytes = maxBytes + overhead
+	}
+	if archiveInfo.Size() > maxArchiveBytes {
+		return ArchiveManifest{}, fmt.Errorf("归档压缩文件超过大小上限 %d 字节", maxArchiveBytes)
+	}
 	target,err:=filepath.Abs(targetPath);if err!=nil{return ArchiveManifest{},err}
 	if archive==target{return ArchiveManifest{},errors.New("恢复目标不能覆盖归档文件")}
 	if _,err:=os.Lstat(target);err==nil{return ArchiveManifest{},errors.New("恢复目标已存在")}else if !os.IsNotExist(err){return ArchiveManifest{},err}
-	manifestInfo,err:=os.Lstat(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)};if !manifestInfo.Mode().IsRegular(){return ArchiveManifest{},errors.New("归档清单必须是普通文件")}
-	manifestBytes,err:=os.ReadFile(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
+	manifestBytes,err:=readBoundedRegularFile(archive+".manifest.json",1<<20);if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
 	var manifest ArchiveManifest
 	if err:=json.Unmarshal(manifestBytes,&manifest);err!=nil{return ArchiveManifest{},err}
 	if manifest.FormatVersion!=2||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion||
 		manifest.StoreUID==""||manifest.VolumeID==""||manifest.VolumeSequence<1 {
 		return ArchiveManifest{},errors.New("不支持的归档清单版本、分卷身份或压缩格式")
 	}
-	archiveSHA,_,err:=hashFile(archive);if err!=nil{return ArchiveManifest{},err}
+	archiveSHA,_,err:=hashFileWithContext(ctx,archive,maxArchiveBytes);if err!=nil{return ArchiveManifest{},err}
 	if archiveSHA!=manifest.ArchiveSHA256{return ArchiveManifest{},errors.New("归档文件 SHA-256 校验失败")}
 	if err:=os.MkdirAll(filepath.Dir(target),0o755);err!=nil{return ArchiveManifest{},err}
 	temp,err:=os.CreateTemp(filepath.Dir(target),".sqlite-restore-*.tmp");if err!=nil{return ArchiveManifest{},err}
 	tempPath:=temp.Name();defer os.Remove(tempPath)
-	archiveFile,err:=os.Open(archive);if err!=nil{temp.Close();return ArchiveManifest{},err}
+	archiveFile,err:=openRegularFile(archive);if err!=nil{temp.Close();return ArchiveManifest{},err}
 	gz,err:=gzip.NewReader(archiveFile);if err!=nil{archiveFile.Close();temp.Close();return ArchiveManifest{},err}
 	hash:=sha256.New()
 	size,copyErr:=copyWithContext(ctx,io.MultiWriter(temp,hash),io.LimitReader(gz,maxBytes+1))
@@ -314,6 +354,6 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	}
 	if err:=check.Close();err!=nil{return ArchiveManifest{},err}
 	if err:=os.Chmod(tempPath,0o600);err!=nil{return ArchiveManifest{},err}
-	if err:=os.Rename(tempPath,target);err!=nil{return ArchiveManifest{},err}
+	if err:=publishFileNoReplace(tempPath,target);err!=nil{return ArchiveManifest{},err}
 	return manifest,nil
 }

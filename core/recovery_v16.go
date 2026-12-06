@@ -64,9 +64,9 @@ func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
 
 func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
 	var sidecar failedBatchSidecar
-	data, err := os.ReadFile(path)
+	data, err := readBoundedRegularFile(path, maxFailedBatchRecoveryBytes)
 	if err != nil {
-		return sidecar, err
+		return sidecar, fmt.Errorf("读取失败批次 sidecar 失败：%w", err)
 	}
 	if err := json.Unmarshal(data, &sidecar); err != nil {
 		return sidecar, fmt.Errorf("失败批次 sidecar JSON 无效：%w", err)
@@ -225,7 +225,9 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		ctx = context.Background()
 	}
 
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return result, fmt.Errorf("等待失败批次恢复锁超时：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 
 	// Pause new EngineStore events while recovery reconciles the full chain.

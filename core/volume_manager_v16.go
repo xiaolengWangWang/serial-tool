@@ -351,11 +351,15 @@ func (s *EngineStore) rotationLoop() {
 				}
 			}
 			if !time.Now().Before(archiveRetryAt) {
-				s.rotationMu.Lock()
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				err := archivePendingSealedVolumes(ctx, s.dir)
-				cancel()
-				s.rotationMu.Unlock()
+				lockCtx, cancelLock := context.WithTimeout(context.Background(), 10*time.Second)
+				err := s.rotationMu.LockContext(lockCtx)
+				cancelLock()
+				if err == nil {
+					archiveCtx, cancelArchive := context.WithTimeout(context.Background(), 2*time.Minute)
+					err = archivePendingSealedVolumes(archiveCtx, s.dir)
+					cancelArchive()
+					s.rotationMu.Unlock()
+				}
 				s.mu.Lock()
 				if err != nil {
 					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", err)
@@ -377,7 +381,13 @@ func (s *EngineStore) rotateIfNeeded(ctx context.Context, force bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.rotationMu.Lock()
+	// Bound background rotation's wait for a diagnostic/recovery operation.
+	// A caller deadline, when earlier, remains authoritative.
+	lockCtx, cancelLock := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelLock()
+	if err := s.rotationMu.LockContext(lockCtx); err != nil {
+		return err
+	}
 	defer s.rotationMu.Unlock()
 	// Compression runs outside the mutation lock. Already queued events stay
 	// with the recorder and follow the active volume at the batch boundary.
@@ -496,7 +506,7 @@ func publishUnifiedVolume(ctx context.Context, path string, identity recorder.Vo
 	if err := removeClosedSQLiteSidecars(pending); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(pending, path); err != nil {
+	if err := publishFileNoReplace(pending, path); err != nil {
 		return nil, fmt.Errorf("发布新分卷失败：%w", err)
 	}
 	return OpenUnifiedDB(ctx, path)

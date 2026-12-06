@@ -130,17 +130,22 @@ macOS/Linux 使用 PTY，无需额外驱动。Windows 不提供 TCP→虚拟串�
 
 物理串口及驱动提供的 COM 口仍使用原串口库。使用步骤与实现说明见 [VirtualCOM 适配说明](docs/virtualcom-commbox-compat.md)。
 
-## 数据存储
+## 数据存储（SQLite v1.6.0 / Schema v2）
 
-每条发送、接收、断开事件都写入 SQLite,**一条报文一条记录**:
+CommBox v1.1.2 使用新的统一通信事件库。新库采用独立的 Schema v2，不兼容旧版 `events` 表结构；启动时不会自动修改、迁移或导入旧数据库。升级前请备份现场数据，旧数据库文件会保留在原位置。
 
-| `source` | 内容 |
+| 数据表 | 用途 |
 |---|---|
-| `发送` | 发出的报文 |
-| `串口`/`TCP …`/`UDP …`/`HTTP …` | 收到的报文 |
-| `断开` | 被动断开事件 |
+| `volume_meta` | Store UID、Volume ID、分卷序号、前序分卷及卷状态 |
+| `sessions` | 通信会话、协议、连接目标及会话统计 |
+| `events` | TX / RX / SYS 事件、时间、状态、连接信息和摘要 |
+| `event_payloads` | 与事件一一关联的原始通信 BLOB |
 
-`raw_data` 保存无损 BLOB,`text_data` 保存 UTF-8 文本,`received_at` 为毫秒时间戳。数据库位于 `~/Library/Application Support/CommBox/data`(Windows 为对应 `%AppData%`),按日期和 100 MiB 自动滚动分文件。监控窗口可直接打开数据目录。
+Windows 数据目录为 `%AppData%\CommBox\data`，macOS 为 `~/Library/Application Support/CommBox/data`。数据库、WAL、SHM 总大小达到 **50 MiB** 后自动切卷，后台每 500 ms 检查；封存分卷压缩为 gzip，并生成 SHA-256 清单。分析窗口可按时间和方向跨卷连续查询。
+
+Recorder 写入失败时会保留失败批次 Sidecar，最大 256 MiB，并记录 SHA-256。程序不会在启动时盲目重放；用户可在数据库管理窗口显式执行核对和幂等恢复。Windows 与 macOS GUI 提供数据库分析、诊断 ZIP 导出和失败批次恢复入口。
+
+诊断 ZIP 只包含分卷链、SQLite 完整性检查、Recorder 状态及失败批次/归档摘要，不包含原始报文、数据库文件、设备目标地址、用户设置或凭据；错误信息中的本机数据目录路径会脱敏。Linux 版本提供命令行工具，不包含桌面数据库管理窗口。
 
 ## 快捷键(macOS)
 
@@ -161,9 +166,9 @@ macOS/Linux 使用 PTY，无需额外驱动。Windows 不提供 TCP→虚拟串�
 
 ## 构建
 
-本仓库支持 Windows、macOS、Linux 和 Android 构建。后续默认只优化并发布 Windows 版；其他平台仅在明确提出时单独构建和发布。
+本仓库支持 Windows、macOS、Linux 和 Android 构建。CommBox v1.1.2 桌面正式交付范围为五个平台目标：Windows x64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64；Linux 交付为命令行版。
 
-GitHub Actions 的 `Build and release CommBox` 工作流可手动运行，`scope` 默认是 `windows`：仅在 Windows x64 构建并测试，生成完整 ZIP/7z 和 GUI.zip/GUI.7z。只有明确选择 `all` 才同时构建 macOS Apple Silicon / Intel、Linux amd64 / arm64 和 Android。勾选 `publish` 后，所选平台全部成功才创建正式版本并上传产物与 SHA256 校验值，发布标题取发布说明第一行（`# CommBox v<版本> — 标题`）。macOS / Linux 本机打包入口为 `bash scripts/build-unix.sh`。
+GitHub Actions 的 `Build and release CommBox` 工作流可手动运行，`scope` 默认是 `windows`。选择 `desktop` 会构建上述五个平台；选择 `all` 会额外构建 Android；`windows-android` 则构建 Windows 与 Android。正式发布还要求 Windows/macOS GUI、真实串口 loopback 和存储压力验收确认。所有构建、Race Detector、安装包检查及 SHA256 校验通过后，才允许创建正式 Release。macOS / Linux 本机打包入口为 `bash scripts/build-unix.sh`。
 
 GitHub 发布成功后运行 `Sync GitHub release to Gitee` 工作流，输入已发布的 tag（如 `v0.11.7`），同步到 Gitee 镜像（软件内更新优先从 Gitee 下载）。工作流使用仓库的 `GITEE_TOKEN` secret。也可在本机运行：
 
