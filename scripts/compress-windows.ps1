@@ -14,7 +14,19 @@ if ([IO.Path]::GetExtension($source) -ne '.zip') { throw 'SourceArchive must be 
 if (!$OutputDirectory) { $OutputDirectory = Split-Path -Parent $source }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-$tar = (Get-Command tar.exe -ErrorAction Stop).Source
+# Prefer Windows' built-in libarchive/bsdtar explicitly. PATH may resolve a different tar.exe
+# (for example a GNU tar bundled with Git) that cannot write 7-Zip archives.
+$systemTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+if (Test-Path -LiteralPath $systemTar) {
+    $tar = $systemTar
+} else {
+    $tar = (Get-Command tar.exe -ErrorAction Stop).Source
+}
+$tarVersion = (& $tar --version 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $tarVersion -notmatch 'bsdtar') {
+    throw ('Expected Windows bsdtar for 7z packaging; resolved ' + $tar + ': ' + $tarVersion)
+}
+Write-Output ('Using archive tool: ' + $tar + ' (' + $tarVersion + ')')
 $baseName = [IO.Path]::GetFileNameWithoutExtension($source)
 $full7z = Join-Path $output ($baseName + '.7z')
 $guiZip = Join-Path $output ($baseName + '-GUI.zip')
@@ -136,11 +148,15 @@ try {
 } finally { $archive.Dispose() }
 
 # @archive 将 ZIP 内的文件直接转封装为 7z，无需解压到磁盘。
-& $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $full7z ('@' + $source)
-if ($LASTEXITCODE -ne 0) { throw 'Full 7z compression failed' }
+$fullOutput = & $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $full7z ('@' + $source) 2>&1
+$fullExit = $LASTEXITCODE
+if ($fullOutput) { $fullOutput | Write-Output }
+if ($fullExit -ne 0) { throw ('Full 7z compression failed (exit ' + $fullExit + '): ' + ($fullOutput -join '; ')) }
 Test-SevenZip -Path $full7z -ExpectedHashes $fullHashes
-& $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $gui7z ('@' + $guiZip)
-if ($LASTEXITCODE -ne 0) { throw 'GUI 7z compression failed' }
+$guiOutput = & $tar -c --format 7zip --options '7zip:compression=lzma2,7zip:compression-level=9' -f $gui7z ('@' + $guiZip) 2>&1
+$guiExit = $LASTEXITCODE
+if ($guiOutput) { $guiOutput | Write-Output }
+if ($guiExit -ne 0) { throw ('GUI 7z compression failed (exit ' + $guiExit + '): ' + ($guiOutput -join '; ')) }
 Test-SevenZip -Path $gui7z -ExpectedHashes $guiHashes
 
 $packedGui = [IO.Compression.ZipFile]::OpenRead($guiZip)
