@@ -113,6 +113,11 @@ UID 优化后 Profile 的 `Syscall6` CPU 样本占比降至 5.27%，此前约为
 - Linux AMD64 / ARM64 二进制架构和 tar.gz 内容已检查；AMD64 `--version` 返回 `0.11.10`。
 - macOS Intel 与 Apple Silicon DMG 均完成挂载检查，验证 App 主程序、Info.plist 版本、Applications 链接和代码签名。
 - Windows/macOS GUI 当前均已编入数据库分析、诊断包导出和失败批次恢复入口。
+- 本轮五个 Actions Artifact ZIP 已下载到独立检查环境并全部通过 ZIP CRC 检查：Windows x64 23,448,959 bytes（Artifact 15971976082）、Linux AMD64 7,931,512 bytes（15971468577）、Linux ARM64 7,482,368 bytes（15971603134）、macOS Intel 5,924,176 bytes（15971008407）、macOS Apple Silicon 5,467,110 bytes（15971187870）。
+- Windows 内层完整 ZIP 与 GUI ZIP 均通过 CRC 检查；完整 ZIP 的 7 项 SHA-256、GUI ZIP 的 5 项 SHA-256 全部匹配。完整包含 CommBox、CommBox-CLI、VirtualCOM-GUI、VirtualCOM 和文档；GUI 包含 CommBox 主程序及对应文档。
+- Linux AMD64 / ARM64 tar.gz 均可正常读取，包含对应架构二进制和手册；二进制分别识别为静态链接 ELF x86-64 / AArch64，均为可执行文件。AMD64 二进制在检查环境执行 `-version` 返回 `0.11.10`；构建脚本也在两个原生 Runner 上执行版本核对。
+- macOS Intel / Apple Silicon DMG 均通过 UDIF `koly` trailer 检查；两个原生 Runner 均执行 `hdiutil verify`、只读挂载、App 可执行文件、Applications 符号链接、Info.plist 版本和代码签名检查。
+- 上述是当前构建产物的静态完整性和安装镜像结构验收，不代替用户桌面环境实际启动、串口权限和交互操作验收。
 - 安装包构建成功不等于用户桌面环境的实机 GUI 验收通过。
 
 ## 5. 诊断包和归档恢复
