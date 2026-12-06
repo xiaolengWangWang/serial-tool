@@ -172,7 +172,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 	var size int64
 	tempPath := archive
 	if archiveExists {
-		sourceSHA, size, err = hashFile(source)
+		sourceSHA, size, err = hashFileWithContext(ctx, source, maxInt64Value)
 		if err != nil {
 			return ArchiveManifest{}, err
 		}
@@ -218,7 +218,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			return ArchiveManifest{}, err
 		}
 
-		sourceSHA, size, err = hashFile(source)
+		sourceSHA, size, err = hashFileWithContext(ctx, source, maxInt64Value)
 		if err != nil {
 			return ArchiveManifest{}, err
 		}
@@ -226,7 +226,7 @@ func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, re
 			return ArchiveManifest{}, errors.New("归档期间源数据库发生变化，已取消发布")
 		}
 	}
-	archiveSHA, _, err := hashFile(tempPath)
+	archiveSHA, _, err := hashFileWithContext(ctx, tempPath, maxInt64Value)
 	if err != nil {
 		return ArchiveManifest{}, err
 	}

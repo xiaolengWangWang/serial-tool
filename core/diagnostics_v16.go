@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -303,22 +302,10 @@ func writeDiagnosticZipEntry(writer *zip.Writer, name string, data []byte) error
 }
 
 func publishDiagnosticFile(tempPath, destination string) error {
-	if err := os.Link(tempPath, destination); err == nil {
-		return os.Remove(tempPath)
-	}
-	source, err := os.Open(tempPath)
-	if err != nil { return err }
-	defer source.Close()
-	target, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil { return err }
-	_, copyErr := io.Copy(target, source)
-	syncErr := target.Sync()
-	closeErr := target.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
-		_ = os.Remove(destination)
-		return errors.Join(copyErr, syncErr, closeErr)
-	}
-	return os.Remove(tempPath)
+	// The temporary file is in the destination directory, so a hard link is
+	// an atomic same-filesystem publication and cannot replace an existing path.
+	// The caller removes the temporary name after publication.
+	return publishFileNoReplace(tempPath, destination)
 }
 
 func (s *EngineStore) diagnosticVolumeList(ctx context.Context) (diagnosticStoreSnapshot, unifiedVolumeFile, []string, error) {

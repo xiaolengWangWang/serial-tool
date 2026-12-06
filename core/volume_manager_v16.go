@@ -351,13 +351,15 @@ func (s *EngineStore) rotationLoop() {
 				}
 			}
 			if !time.Now().Before(archiveRetryAt) {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				err := s.rotationMu.LockContext(ctx)
+				lockCtx, cancelLock := context.WithTimeout(context.Background(), 10*time.Second)
+				err := s.rotationMu.LockContext(lockCtx)
+				cancelLock()
 				if err == nil {
-					err = archivePendingSealedVolumes(ctx, s.dir)
+					archiveCtx, cancelArchive := context.WithTimeout(context.Background(), 2*time.Minute)
+					err = archivePendingSealedVolumes(archiveCtx, s.dir)
+					cancelArchive()
 					s.rotationMu.Unlock()
 				}
-				cancel()
 				s.mu.Lock()
 				if err != nil {
 					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", err)
