@@ -216,3 +216,117 @@ func TestRecoverFailedBatchSidecarImportsLargeBatchInBoundedChunks(t *testing.T)
 		t.Fatalf("large recovery inserted %d events, want %d", actual, eventCount)
 	}
 }
+
+
+func TestRecoverFailedBatchSidecarReconcilesAcrossSealedVolumes(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close EngineStore: %v", err)
+		}
+	}()
+	store.SetVolumeLimit(512 << 10)
+	store.SetCaptureKey("failed-batch-recovery-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5504", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+
+	ctx := context.Background()
+	sessionUID := store.CurrentSessionUID()
+	var startedAt int64
+	var configJSON string
+	if err := store.db.WithRead(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRow("SELECT started_at,config_json FROM sessions WHERE session_uid=?", sessionUID).
+			Scan(&startedAt, &configJSON)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().UnixMilli()
+	committed := failedBatchRecoveryTestEvent("recovery-in-sealed-volume", "TX", base)
+	committed.SessionUID = sessionUID
+	committed.StartedAt = startedAt
+	committed.ConfigJSON = configJSON
+	missing := failedBatchRecoveryTestEvent("recovery-into-active-volume", "RX", base+1)
+	missing.SessionUID = sessionUID
+	missing.StartedAt = startedAt
+	missing.ConfigJSON = configJSON
+
+	sourceVolumeID := store.VolumeID()
+	if err := store.db.InsertEventsBatch(ctx, []UnifiedEvent{committed}); err != nil {
+		t.Fatal(err)
+	}
+	sidecarPath, err := writeFailedBatchSidecarAt(dir, store.db, []UnifiedEvent{committed, missing}, base+100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	largePayload := make([]byte, 600<<10)
+	for i := range largePayload {
+		largePayload[i] = byte((i*17 + 9) % 251)
+	}
+	if err := store.Record(Packet{
+		ID: "recovery-volume-rotation-trigger",
+		SessionKey: sessionUID,
+		Timestamp: time.Now().UTC(),
+		Direction: "TX",
+		Transport: "TCP",
+		Endpoint: "127.0.0.1:5504",
+		Source: "发送",
+		Data: largePayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+	waitVolumeSequence(t, store, 2)
+	if store.VolumeID() == sourceVolumeID {
+		t.Fatal("volume rotation did not change the active volume ID")
+	}
+
+	result, err := store.RecoverFailedBatchSidecar(ctx, sidecarPath)
+	if err != nil {
+		t.Fatalf("recover sidecar across sealed and active volumes: %v", err)
+	}
+	if result.TotalEvents != 2 || result.AlreadyPresentEvents != 1 || result.RecoveredEvents != 1 {
+		t.Fatalf("cross-volume recovery result = %+v, want total=2 already=1 recovered=1", result)
+	}
+	if result.TargetVolumeID != store.VolumeID() {
+		t.Fatalf("recovery target volume = %s, want active volume %s", result.TargetVolumeID, store.VolumeID())
+	}
+
+	names, err := ListAnalysisDatabases(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 {
+		t.Fatalf("database volume count = %d, want 2: %v", len(names), names)
+	}
+	for i, name := range names {
+		db, err := openAnalysisDatabase(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var committedCount, missingCount int
+		err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE event_uid=?", committed.EventUID).Scan(&committedCount)
+		if err == nil {
+			err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM events WHERE event_uid=?", missing.EventUID).Scan(&missingCount)
+		}
+		closeErr := db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if i == 0 && (committedCount != 1 || missingCount != 0) {
+			t.Fatalf("sealed volume contains committed/missing events = %d/%d, want 1/0", committedCount, missingCount)
+		}
+		if i == 1 && (committedCount != 0 || missingCount != 1) {
+			t.Fatalf("active volume contains committed/missing events = %d/%d, want 0/1", committedCount, missingCount)
+		}
+	}
+}
