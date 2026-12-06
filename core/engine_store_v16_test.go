@@ -489,7 +489,7 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetVolumeLimit(1 << 20)
+	store.SetVolumeLimit(512 << 10)
 	store.SetCaptureKey("multi-volume-continuity-session")
 	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5504", "protocol=TCP"); err != nil {
 		t.Fatal(err)
@@ -497,7 +497,7 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 
 	base := time.Now().UTC().Add(2 * time.Second).Truncate(time.Millisecond)
 	const rotations = 12
-	payload := make([]byte, 1200<<10)
+	payload := make([]byte, 600<<10)
 	for i := range payload {
 		payload[i] = byte((i*31 + 17) % 251)
 	}
@@ -616,12 +616,12 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 
 	start := base.Add(-time.Second).Format(time.RFC3339Nano)
 	end := base.Add((rotations + 1) * time.Second).Format(time.RFC3339Nano)
-	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations+2)
+	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations+1)
 	if err != nil {
 		t.Fatalf("cross-volume continuous analysis failed: %v", err)
 	}
 	if !strings.Contains(report, "数据库分卷：13 个") ||
-		!strings.Contains(report, "筛选总计：14 条") ||
+		!strings.Contains(report, "筛选总计：13 条") ||
 		!strings.Contains(report, "Session UID：multi-volume-continuity-session") {
 		t.Fatalf("cross-volume analysis summary is incomplete:\n%s", report)
 	}
@@ -632,14 +632,9 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 			sourceVolumes = append(sourceVolumes, strings.TrimPrefix(line, "来源分卷："))
 		}
 	}
-	expectedSources := make([]string, 0, rotations+2)
-	for i, name := range names {
-		if i == 0 {
-			// The first volume also contains the session CONNECT event.
-			expectedSources = append(expectedSources, name)
-		}
-		expectedSources = append(expectedSources, name)
-	}
+	// The time window starts after the session CONNECT event, so each of the
+	// 13 payload events must map to exactly one volume in sequence.
+	expectedSources := append([]string(nil), names...)
 	if len(sourceVolumes) != len(expectedSources) {
 		t.Fatalf("detail source volume count = %d, want %d; report:\n%s",
 			len(sourceVolumes), len(expectedSources), report)
