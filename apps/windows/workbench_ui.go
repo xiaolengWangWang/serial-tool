@@ -27,7 +27,7 @@ func (a *application) createWindow() error {
 	if err := (MainWindow{
 		AssignTo: &a.mw,
 		Title:    "CommBox v" + core.Version + " · Windows",
-		Size:     Size{Width: 1280, Height: 820},
+		Size:     Size{Width: 1440, Height: 900},
 		// 最小尺寸由内容决定（数据表至少 3 行、发送框至少 3 行），这里只兜底，
 		// 要低于窄屏单栏时的内容下限：800x600 屏幕的工作区只有 800x552。
 		MinSize:    Size{Width: 640, Height: 400},
@@ -37,10 +37,10 @@ func (a *application) createWindow() error {
 		MenuItems:  a.menus(),
 		Children: []Widget{
 			Composite{AssignTo: &a.appHeader, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
-				Label{Text: "CommBox", Font: fontSection, TextColor: colorBlue}, HSpacer{},
+				Label{Text: "通信调试", Font: fontSection, TextColor: colorBlue}, HSpacer{},
 				PushButton{Text: "AI 助手", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.toggleAssistant},
 				PushButton{Text: "视图设置", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.showViewSettings},
-				PushButton{Text: "使用手册", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.showHelp},
+				PushButton{Text: "HTTP 调试", MinSize: Size{Width: 84, Height: btnH}, OnClicked: a.openHTTPWorkspace},
 			}},
 			Composite{Layout: HBox{Alignment: AlignHNearVCenter, MarginsZero: true, Spacing: 10}, StretchFactor: 1, Children: []Widget{
 				a.connectionPanel(),
@@ -95,8 +95,8 @@ func (a *application) createWindow() error {
 
 func (a *application) menus() []MenuItem {
 	return []MenuItem{
-		Menu{Text: "文件", Items: []MenuItem{Action{Text: "新建实例", Image: uiIcon("new"), OnTriggered: a.newInstance}, Action{Text: "保存 TXT", Image: uiIcon("save"), OnTriggered: func() { a.exportText(a.packetModel.exportText(), "commbox", a.mw) }}, Action{Text: "导出 CSV", Image: uiIcon("save"), OnTriggered: a.exportCSV}, Action{Text: "退出", OnTriggered: func() { a.mw.Close() }}}},
-		Menu{Text: "查看", Items: []MenuItem{Action{Text: "视图设置…", Image: uiIcon("settings"), OnTriggered: a.showViewSettings}, Separator{}, Action{Text: "AI 助手", Image: uiIcon("ai"), OnTriggered: a.toggleAssistant}, Action{Text: "实时监控窗口", Image: uiIcon("client"), OnTriggered: a.openMonitor}}},
+		Menu{Text: "文件", Items: []MenuItem{Action{Text: "新建实例", Image: uiIcon("new"), Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyN}, OnTriggered: a.newInstance}, Action{Text: "保存 TXT", Image: uiIcon("save"), Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyS}, OnTriggered: a.savePacketData}, Action{Text: "导出 CSV", Image: uiIcon("save"), OnTriggered: a.exportCSV}, Action{Text: "退出", OnTriggered: func() { a.mw.Close() }}}},
+		Menu{Text: "查看", Items: []MenuItem{Action{Text: "视图设置…", Image: uiIcon("settings"), OnTriggered: a.showViewSettings}, Action{Text: "暂停 / 恢复数据显示", Shortcut: Shortcut{Key: walk.KeyF7}, OnTriggered: a.toggleDisplayPause}, Separator{}, Action{Text: "AI 助手", Image: uiIcon("ai"), OnTriggered: a.toggleAssistant}, Action{Text: "实时监控窗口", Image: uiIcon("client"), OnTriggered: a.openMonitor}}},
 		Menu{Text: "工具", Items: []MenuItem{Action{Text: "HTTP 工作台", Image: uiIcon("http"), OnTriggered: a.openHTTPWorkspace}, Action{Text: "校验与转换", Image: uiIcon("tool"), OnTriggered: a.openToolbox}, Action{Text: "连接管理", Image: uiIcon("settings"), OnTriggered: a.openConnections}, Action{Text: "串口服务器", OnTriggered: func() {
 			if !a.connected && !a.connecting {
 				a.mode.SetCurrentIndex(3)
@@ -104,7 +104,7 @@ func (a *application) menus() []MenuItem {
 			}
 		}}, Action{Text: "虚拟串口管理", Image: uiIcon("virtualcom"), OnTriggered: a.openVirtualCOM}, Action{Text: "VirtualCOM 连接说明", OnTriggered: a.showVirtualCOMHelp}, Action{Text: "历史数据分析", Image: uiIcon("history"), OnTriggered: a.openDatabaseAnalysis}}},
 		Menu{Text: "设置", Items: []MenuItem{Action{Text: "AI 设置", OnTriggered: a.assistant.settings}, Action{Text: "连接数与桥接", OnTriggered: a.openConnections}, Separator{}, Action{AssignTo: &a.autoUpdateAction, Text: "启动时检查更新", Checkable: true, OnTriggered: a.toggleAutoUpdate}}},
-		Menu{Text: "帮助", Items: []MenuItem{Action{Text: "完整使用手册", Image: uiIcon("help"), Shortcut: Shortcut{Key: walk.KeyF1}, OnTriggered: a.showHelp}, Action{Text: "检查更新", OnTriggered: a.checkUpdate}, Action{Text: "发送 (F5)", Image: uiIcon("send"), Shortcut: Shortcut{Key: walk.KeyF5}, OnTriggered: func() { a.sendOnce(false) }}}},
+		Menu{Text: "帮助", Items: []MenuItem{Action{Text: "完整使用手册", Image: uiIcon("help"), Shortcut: Shortcut{Key: walk.KeyF1}, OnTriggered: a.showHelp}, Action{Text: "检查更新", OnTriggered: a.checkUpdate}, Separator{}, Action{Text: "发送 (F5)", Image: uiIcon("send"), Shortcut: Shortcut{Key: walk.KeyF5}, OnTriggered: func() { a.sendOnce(false) }}, Action{Text: "连接 / 断开 (F6)", Shortcut: Shortcut{Key: walk.KeyF6}, OnTriggered: a.toggleConnection}, Action{Text: "清空数据显示 (Ctrl+L)", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyL}, OnTriggered: a.clearPackets}, Action{Text: "搜索报文 (Ctrl+F)", Shortcut: Shortcut{Modifiers: walk.ModControl, Key: walk.KeyF}, OnTriggered: a.focusPacketSearch}}},
 	}
 }
 
@@ -188,7 +188,8 @@ func (a *application) monitorPanel() Widget {
 			HSpacer{StretchFactor: stretchFill},
 			// 只在窄屏单栏时显示：左栏收起后从这里打开连接配置。
 			PushButton{AssignTo: &a.connectionPageButton, Text: "连接配置", Visible: false, MinSize: Size{Width: 88, Height: btnH}, MaxSize: Size{Width: 88}, OnClicked: a.showConnectionPage},
-			toolButton("清空", "clear", 80, func() { a.packetModel.clear(); a.updatePacketStats(); a.updateSelectionLabel() }),
+			PushButton{AssignTo: &a.pauseDisplayButton, Text: "暂停显示", MinSize: Size{Width: 84, Height: btnH}, MaxSize: Size{Width: 84}, ToolTipText: "暂停界面刷新；通信和数据库存储继续。F7 恢复显示。", OnClicked: a.toggleDisplayPause},
+			toolButton("清空", "clear", 80, a.clearPackets),
 			toolButton("导出", "save", 80, a.exportCSV),
 		}},
 		// 常用筛选只占一行，进阶条件按需展开，把高度留给报文。

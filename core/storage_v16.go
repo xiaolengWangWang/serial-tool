@@ -511,4 +511,3 @@ func (u *UnifiedDB) Close() error {
 	}
 	return errors.Join(errs...)
 }
-

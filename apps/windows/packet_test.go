@@ -46,3 +46,37 @@ func TestPacketRetentionAndInvalidRows(t *testing.T) {
 		t.Fatal("invalid row access")
 	}
 }
+
+func TestPacketDisplayPauseBuffersAndResumes(t *testing.T) {
+	m := new(packetTableModel)
+	now := time.Now()
+	m.add(Packet{TS: now, Direction: "RX", Hex: "01"}, "", dirAll)
+	m.setPaused(true)
+	m.add(Packet{TS: now.Add(time.Millisecond), Direction: "RX", Hex: "02"}, "", dirAll)
+	if len(m.all) != 2 || m.RowCount() != 1 {
+		t.Fatalf("pause must keep capture data but freeze visible rows: all=%d visible=%d", len(m.all), m.RowCount())
+	}
+	m.refilter("02", dirAll, time.Time{})
+	if m.RowCount() != 1 {
+		t.Fatal("filtering while paused must not refresh the frozen display")
+	}
+	m.setPaused(false)
+	if m.RowCount() != 1 || m.visible[0].Hex != "02" {
+		t.Fatalf("resume must apply the latest filter and buffered data: %+v", m.visible)
+	}
+}
+
+func TestPacketDisplayPauseKeepsRetentionBounded(t *testing.T) {
+	m := new(packetTableModel)
+	m.setPaused(true)
+	for i := 0; i < 10010; i++ {
+		m.add(Packet{Direction: "RX", TS: time.Now()}, "", dirAll)
+	}
+	if len(m.all) != 8000 || m.RowCount() != 0 {
+		t.Fatalf("paused retention must stay bounded without refreshing: all=%d visible=%d", len(m.all), m.RowCount())
+	}
+	m.setPaused(false)
+	if m.RowCount() != 8000 {
+		t.Fatalf("resume should render retained packets: %d", m.RowCount())
+	}
+}

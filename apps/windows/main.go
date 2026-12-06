@@ -68,6 +68,8 @@ type application struct {
 	monitorWindow                         *walk.MainWindow
 	monitorEdit                           *walk.TextEdit
 	monitorPaused                         bool
+	displayPaused                         bool
+	pauseDisplayButton                    *walk.PushButton
 	engine                                *core.Engine
 	connected                             bool
 	hexDisplay                            atomic.Bool
@@ -131,123 +133,6 @@ type application struct {
 	// workArea 返回窗口当前该待的工作区（物理像素），默认取所在显示器；
 	// 布局测试换成模拟的屏幕，运行中的收窗检查就按模拟屏幕判断。
 	workArea func() (win.RECT, bool)
-}
-
-// Packet is a captured data frame shown in the packet table.
-type Packet struct {
-	Raw       core.Packet
-	TS        time.Time
-	Direction string // "RX" or "TX"
-	Hex       string
-	ASCII     string
-	Length    int
-	Note      string // 如 Modbus 异常应答的含义，显示在 HEX 列字节之后（HEX 列最宽，不被截断）
-}
-
-type packetTableModel struct {
-	walk.TableModelBase
-	all                   []Packet
-	visible               []Packet
-	since                 time.Time
-	transport, connection string
-}
-
-func (m *packetTableModel) RowCount() int { return len(m.visible) }
-
-func (m *packetTableModel) Value(row, col int) interface{} {
-	if row < 0 || row >= len(m.visible) {
-		return ""
-	}
-	p := m.visible[row]
-	switch col {
-	case 0:
-		return p.TS.Format("15:04:05.000")
-	case 1:
-		return p.Direction
-	case 2:
-		if p.Note != "" {
-			return p.Hex + " → " + p.Note
-		}
-		return p.Hex
-	case 3:
-		return p.ASCII
-	case 4:
-		return fmt.Sprintf("%d B", p.Length)
-	case 5:
-		return p.Raw.Transport
-	case 6:
-		return p.Raw.Endpoint
-	case 7:
-		return p.Raw.ConnectionID
-	}
-	return ""
-}
-
-func (m *packetTableModel) add(p Packet, kw, dir string) {
-	m.all = append(m.all, p)
-	if len(m.all) > 10000 {
-		m.all = m.all[len(m.all)-8000:]
-		m.refilter(kw, dir, m.since)
-		return
-	}
-	if m.matches(p, kw, dir, m.since) {
-		m.visible = append(m.visible, p)
-		if len(m.visible) > 10000 {
-			m.visible = m.visible[len(m.visible)-8000:]
-		}
-		m.PublishRowsInserted(len(m.visible)-1, len(m.visible)-1)
-	}
-}
-
-func (m *packetTableModel) matches(p Packet, kw, dir string, since time.Time) bool {
-	if m.transport != "" && m.transport != "全部协议" && p.Raw.Transport != m.transport {
-		return false
-	}
-	if strings.HasPrefix(m.connection, "id:") && p.Raw.ConnectionID != strings.TrimPrefix(m.connection, "id:") {
-		return false
-	}
-	if m.connection != "" && !strings.HasPrefix(m.connection, "id:") && !strings.Contains(strings.ToLower(p.Raw.ConnectionID+" "+p.Raw.Endpoint), strings.ToLower(m.connection)) {
-		return false
-	}
-	if !since.IsZero() && p.TS.Before(since) {
-		return false
-	}
-	if dir != "" && dir != dirAll && p.Direction != dir {
-		return false
-	}
-	if kw != "" {
-		kl := strings.ToLower(kw)
-		if !strings.Contains(strings.ToLower(p.Hex), kl) &&
-			!strings.Contains(strings.ToLower(p.ASCII+" "+p.Note+" "+p.Raw.ConnectionID+" "+p.Raw.Endpoint+" "+p.Raw.Source+" "+p.Raw.Transport), kl) {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *packetTableModel) refilter(kw, dir string, since time.Time) {
-	m.since = since
-	m.visible = m.visible[:0]
-	for _, p := range m.all {
-		if m.matches(p, kw, dir, since) {
-			m.visible = append(m.visible, p)
-		}
-	}
-	m.PublishRowsReset()
-}
-
-func (m *packetTableModel) exportText() string {
-	var b strings.Builder
-	for _, p := range m.visible {
-		b.WriteString(fmt.Sprintf("[%s %s %s %s %s] %s\r\n", p.TS.Format("2006-01-02 15:04:05.000"), p.Direction, p.Raw.Transport, p.Raw.ConnectionID, p.Raw.Endpoint, p.Hex))
-	}
-	return b.String()
-}
-
-func (m *packetTableModel) clear() {
-	m.all = nil
-	m.visible = nil
-	m.PublishRowsReset()
 }
 
 func main() {
@@ -842,7 +727,7 @@ func (a *application) onPacket(raw core.Packet) {
 		if p.Direction == "RX" {
 			a.noteRX(p)
 		}
-		if a.packetTable != nil && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
+		if a.packetTable != nil && !a.displayPaused && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
 			a.packetTable.EnsureItemVisible(a.packetModel.RowCount() - 1)
 		}
 		// 统计文字由 statsLoop 每秒刷新，避免高速收发时持续重排而延迟按钮点击。
@@ -856,6 +741,48 @@ func (a *application) onPacket(raw core.Packet) {
 }
 
 // onClosed 在被动断开(远端关闭等)时把界面同步回未连接状态。
+func (a *application) toggleDisplayPause() {
+	if a.packetModel == nil {
+		return
+	}
+	a.displayPaused = !a.displayPaused
+	a.packetModel.setPaused(a.displayPaused)
+	if a.pauseDisplayButton != nil && !a.pauseDisplayButton.IsDisposed() {
+		if a.displayPaused {
+			a.pauseDisplayButton.SetText("恢复显示")
+		} else {
+			a.pauseDisplayButton.SetText("暂停显示")
+		}
+	}
+	if !a.displayPaused {
+		a.updatePacketStats()
+		a.updateSelectionLabel()
+		if a.packetTable != nil && a.autoScroll != nil && a.autoScroll.Checked() && a.packetModel.RowCount() > 0 {
+			a.packetTable.EnsureItemVisible(a.packetModel.RowCount() - 1)
+		}
+	}
+}
+
+func (a *application) clearPackets() {
+	if a.packetModel != nil {
+		a.packetModel.clear()
+	}
+	a.updatePacketStats()
+	a.updateSelectionLabel()
+}
+
+func (a *application) focusPacketSearch() {
+	if a.searchEdit != nil && !a.searchEdit.IsDisposed() {
+		a.searchEdit.SetFocus()
+	}
+}
+
+func (a *application) savePacketData() {
+	if a.packetModel != nil {
+		a.exportText(a.packetModel.exportText(), "commbox", a.mw)
+	}
+}
+
 func (a *application) onClosed() {
 	if a.mw == nil || a.closed.Load() {
 		return
@@ -994,10 +921,10 @@ func (a *application) openMonitor() {
 const (
 	fontUI    = "Microsoft YaHei UI"
 	fontMono  = "Consolas"
-	sizeBody  = 10
-	sizeTitle = 12
+	sizeBody  = 9
+	sizeTitle = 10
 	sizeMono  = 10
-	sizeData  = 12
+	sizeData  = 10
 )
 
 // 分区标题(左栏「连接配置」、中栏「数据监控」、AI 面板)统一走这一个字体,
@@ -1008,7 +935,7 @@ var fontSection = Font{Family: fontUI, PointSize: sizeTitle, Bold: true}
 // 同一行里 LineEdit 会比 ComboBox 矮一截,中文字形上下也几乎贴边。
 const (
 	rowH = 28
-	btnH = 30
+	btnH = 28
 )
 
 // stretchFill 给一行里唯一该被拉伸的控件。walk 把富余宽度按 权重/组内权重和 分配,
@@ -1300,12 +1227,18 @@ func (a *application) updatePacketStats() {
 		}
 	}
 	text := fmt.Sprintf("显示 %d / %d 条", a.packetModel.RowCount(), len(a.packetModel.all))
+	if a.displayPaused {
+		text = fmt.Sprintf("暂停显示 · 缓存 %d 条", len(a.packetModel.all))
+	}
 	detail := fmt.Sprintf("当前显示 %d 条，共 %d 条 · RX %d/%s · TX %d/%s · 事件 %d",
 		a.packetModel.RowCount(), len(a.packetModel.all),
 		rxCnt, core.FormatBytes(uint64(rxB)),
 		txCnt, core.FormatBytes(uint64(txB)), events)
 	if a.statsLabel.Text() != text {
 		_ = a.statsLabel.SetText(text)
+	}
+	if a.displayPaused {
+		detail = "数据显示已暂停；接收、发送和 SQLite 存储继续运行。按 F7 或点击“恢复显示”继续。"
 	}
 	if a.statsLabel.ToolTipText() != detail {
 		_ = a.statsLabel.SetToolTipText(detail)

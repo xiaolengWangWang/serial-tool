@@ -1,0 +1,68 @@
+name: CommBox CI
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: commbox-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Go tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Static checks
+        run: go vet ./...
+      - name: Linux race tests
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 -timeout=8m ./...
+      - name: Windows tests including native GUI layout
+        if: runner.os == 'Windows'
+        run: go test -count=1 -timeout=5m ./...
+      - name: Build verified Windows ZIP preview
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
+          if (!$version) { throw 'Missing version constant' }
+          ./scripts/build-release.ps1 -SkipTagCheck
+          New-Item -ItemType Directory -Force build/release | Out-Null
+          Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: commbox-windows-full-zip-${{ github.sha }}
+          compression-level: 0
+          path: build/release/CommBox-*-Windows-x64.zip
+          if-no-files-found: error
+      - name: Build and verify Windows GUI ZIP preview
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
+          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: commbox-windows-preview-${{ github.sha }}
+          compression-level: 0
+          path: build/release/*-GUI.zip
+          if-no-files-found: error
