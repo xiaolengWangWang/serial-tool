@@ -67,6 +67,9 @@ func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
 }
 
 func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatchSidecar, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var sidecar failedBatchSidecar
 	data, err := readBoundedRegularFileWithContext(ctx, path, maxFailedBatchRecoveryBytes)
 	if err != nil {

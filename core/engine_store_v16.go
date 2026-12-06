@@ -729,11 +729,19 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 		cleanup()
 		return "", err
 	}
+	if err := ctx.Err(); err != nil {
+		cleanup()
+		return "", err
+	}
 	if err := f.Sync(); err != nil {
 		cleanup()
 		return "", err
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
@@ -909,6 +917,9 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 	// The directory mutation lock remains held through DB close and lease cleanup.
 	if db == nil {
 		return errors.Join(recorderErr, errors.New("SQLite EngineStore 数据库连接为空，Lease 保持打开"))
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(recorderErr, fmt.Errorf("SQLite EngineStore 关闭期限已到；数据库连接和 Lease 保持打开，可重试：%w", err))
 	}
 	if err := db.Close(); err != nil {
 		return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite 数据库失败；Lease 保持打开，可重试：%w", err))

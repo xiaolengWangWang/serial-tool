@@ -244,6 +244,9 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 }
 
 func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBatchDiagnostic, []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	paths, err := filepath.Glob(filepath.Join(dir, "commbox-failed-batch-*.json"))
 	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
@@ -281,6 +284,9 @@ func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBat
 }
 
 func collectArchiveManifests(ctx context.Context, dir string) ([]ArchiveManifest, []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	paths, err := filepath.Glob(filepath.Join(dir, "archives", "*.manifest.json"))
 	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
