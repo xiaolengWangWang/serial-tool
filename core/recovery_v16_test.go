@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,5 +167,52 @@ func TestRecoverFailedBatchSidecarRejectsForeignStoreAndMismatchedExistingEvent(
 	if _, err := storeB.RecoverFailedBatchSidecar(ctx, mismatchSidecar); err == nil ||
 		!strings.Contains(err.Error(), "内容与失败批次 sidecar 不一致") {
 		t.Fatalf("mismatched existing event error = %v", err)
+	}
+}
+
+
+func TestRecoverFailedBatchSidecarImportsLargeBatchInBoundedChunks(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close EngineStore: %v", err)
+		}
+	}()
+
+	const eventCount = 205
+	base := time.Now().UTC().UnixMilli()
+	events := make([]UnifiedEvent, 0, eventCount)
+	for i := 0; i < eventCount; i++ {
+		direction := "TX"
+		if i%2 == 1 {
+			direction = "RX"
+		}
+		events = append(events, failedBatchRecoveryTestEvent(
+			fmt.Sprintf("recovery-chunk-%03d", i), direction, base+int64(i),
+		))
+	}
+	sidecarPath, err := writeFailedBatchSidecarAt(dir, store.db, events, base+1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.RecoverFailedBatchSidecar(context.Background(), sidecarPath)
+	if err != nil {
+		t.Fatalf("recover 205-event sidecar: %v", err)
+	}
+	if result.TotalEvents != eventCount || result.AlreadyPresentEvents != 0 || result.RecoveredEvents != eventCount {
+		t.Fatalf("large recovery result = %+v, want total/recovered=%d and already=0", result, eventCount)
+	}
+	var actual int
+	if err := store.db.WithRead(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow("SELECT COUNT(*) FROM events").Scan(&actual)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if actual != eventCount {
+		t.Fatalf("large recovery inserted %d events, want %d", actual, eventCount)
 	}
 }
