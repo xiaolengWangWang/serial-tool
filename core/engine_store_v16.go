@@ -18,6 +18,7 @@ import (
 const (
 	engineVolumeFilename = "commbox-volume-v2-000001.sqlite3"
 	engineSettingsName   = "commbox-settings-v2.json"
+	engineSettingsMaxBytes int64 = 1 << 20
 )
 
 type engineSession struct {
@@ -414,7 +415,7 @@ func (s *EngineStore) EndSessionID(handle int64) {
 }
 
 func (s *EngineStore) loadSettings() error {
-	data, err := readBoundedRegularFile(s.settingsPath, 1<<20)
+	data, err := readBoundedRegularFile(s.settingsPath, engineSettingsMaxBytes)
 	if os.IsNotExist(err) || (err == nil && len(data) == 0) {
 		s.settings = make(map[string]string)
 		return nil
@@ -448,6 +449,9 @@ func (s *EngineStore) GetSetting(key string) string {
 
 func (s *EngineStore) SetSetting(key, value string) error {
 	if strings.TrimSpace(key) == "" { return errors.New("设置键不能为空") }
+	if int64(len(key)) > engineSettingsMaxBytes || int64(len(value)) > engineSettingsMaxBytes {
+		return fmt.Errorf("设置键或设置值超过 %d 字节上限", engineSettingsMaxBytes)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
@@ -457,9 +461,24 @@ func (s *EngineStore) SetSetting(key, value string) error {
 	defer s.mu.Unlock()
 	if s.closed { return errors.New("SQLite EngineStore 已关闭") }
 	if err := s.loadSettings(); err != nil { return err }
+	previous, existed := s.settings[key]
+	persisted := false
+	defer func() {
+		if persisted {
+			return
+		}
+		if existed {
+			s.settings[key] = previous
+		} else {
+			delete(s.settings, key)
+		}
+	}()
 	s.settings[key] = value
 	data, err := json.MarshalIndent(s.settings, "", "  ")
 	if err != nil { return err }
+	if int64(len(data)) > engineSettingsMaxBytes {
+		return fmt.Errorf("设置文件超过 %d 字节上限", engineSettingsMaxBytes)
+	}
 	f, err := os.CreateTemp(s.dir, ".commbox-settings-*.tmp")
 	if err != nil {
 		return err
@@ -484,6 +503,7 @@ func (s *EngineStore) SetSetting(key, value string) error {
 	if err := os.Rename(tmp, s.settingsPath); err != nil {
 		return err
 	}
+	persisted = true
 	return nil
 }
 
