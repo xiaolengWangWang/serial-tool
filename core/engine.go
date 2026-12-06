@@ -992,6 +992,12 @@ func (e *Engine) receive(source string, data []byte) {
 }
 
 func (e *Engine) receivePacket(epoch uint64, packet Packet) {
+	e.receivePacketWithDisplay(epoch, packet, packet.Source, packet.Data)
+}
+
+// receivePacketWithDisplay stores the immutable raw event while allowing the
+// monitor/log callback to receive a formatted representation of the same response.
+func (e *Engine) receivePacketWithDisplay(epoch uint64, packet Packet, displaySource string, displayData []byte) {
 	packet.epoch = epoch
 	packet.SessionKey = fmt.Sprintf("%s-%d", e.idPrefix, epoch)
 	e.Lock()
@@ -1007,7 +1013,7 @@ func (e *Engine) receivePacket(epoch uint64, packet Packet) {
 		e.emitLog("SQLite 写入失败: " + err.Error())
 	}
 	if onData != nil {
-		onData(packet.Source, append([]byte(nil), packet.Data...))
+		onData(displaySource, append([]byte(nil), displayData...))
 	}
 }
 

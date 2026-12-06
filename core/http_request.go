@@ -353,7 +353,19 @@ func (e *Engine) DoHTTPRequest(ctx context.Context, spec HTTPRequestSpec) (HTTPR
 	if captureTruncated {
 		responsePacket.Source = "HTTP_RESPONSE (capture truncated)"
 	}
-	e.receivePacket(responsePacket.epoch, responsePacket)
+	var display strings.Builder
+	fmt.Fprintf(&display, "%s %s  (耗时 %s, %d 字节)\n", resp.Proto, resp.Status, duration.Round(time.Millisecond), len(raw))
+	_ = resp.Header.Write(&display)
+	display.WriteString("\n")
+	if len(pretty) > 0 {
+		display.Write(pretty)
+	} else {
+		display.Write(raw)
+	}
+	if truncated {
+		display.WriteString("\n…(正文过大,只显示前面部分)")
+	}
+	e.receivePacketWithDisplay(responsePacket.epoch, responsePacket, "HTTP "+resp.Request.URL.String(), []byte(display.String()))
 
 	return HTTPResponseResult{StatusCode: resp.StatusCode, Status: resp.Status, Headers: resp.Header.Clone(), RawBody: raw, PrettyBody: pretty, Duration: duration, ByteSize: int64(len(raw)), URL: resp.Request.URL.String(), Truncated: truncated}, nil
 }
