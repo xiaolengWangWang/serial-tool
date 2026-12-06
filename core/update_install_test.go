@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,38 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestValidateUpdateArchiveRejectsUnsafeMetadata(t *testing.T) {
+	regular := func(name string, size uint64) *zip.File {
+		h := zip.FileHeader{Name: name, UncompressedSize64: size}
+		h.SetMode(0o644)
+		return &zip.File{FileHeader: h}
+	}
+	symlinkHeader := zip.FileHeader{Name: "link"}
+	symlinkHeader.SetMode(os.ModeSymlink | 0o777)
+	tooMany := make([]*zip.File, maxUpdateArchiveFiles+1)
+	for i := range tooMany {
+		tooMany[i] = regular("entry-"+strconv.Itoa(i), 1)
+	}
+	cases := []struct {
+		name    string
+		entries []*zip.File
+	}{
+		{name: "too many entries", entries: tooMany},
+		{name: "single oversized entry", entries: []*zip.File{regular("large.bin", maxUpdateArchiveUncompressed+1)}},
+		{name: "aggregate oversized entries", entries: []*zip.File{regular("a.bin", maxUpdateArchiveUncompressed), regular("b.bin", 1)}},
+		{name: "symbolic link", entries: []*zip.File{{FileHeader: symlinkHeader}}},
+		{name: "duplicate normalized path", entries: []*zip.File{regular("bin/../CommBox.exe", 1), regular("CommBox.exe", 1)}},
+		{name: "case-insensitive duplicate", entries: []*zip.File{regular("README.txt", 1), regular("readme.TXT", 1)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := validateUpdateArchive(tc.entries); err == nil {
+				t.Fatal("应拒绝不安全的 ZIP 元数据")
+			}
+		})
 	}
 }
 
