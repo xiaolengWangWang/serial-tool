@@ -2,15 +2,15 @@ package core
 
 import (
 	"archive/zip"
-	"time"
-	"fmt"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readDiagnosticEntry(t *testing.T, archive *zip.ReadCloser, name string) string {
@@ -158,6 +158,7 @@ func TestExportDiagnosticBundleRedactsLocalDataDirectoryFromErrors(t *testing.T)
 	}
 }
 
+func TestExportDiagnosticBundleRefusesOverwrite(t *testing.T) {
 	store, err := OpenEngineStore(t.TempDir())
 	if err != nil { t.Fatal(err) }
 	defer store.Close()
