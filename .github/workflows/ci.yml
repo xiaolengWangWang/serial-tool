@@ -29,6 +29,10 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      - name: Generate Windows VERSIONINFO resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1
       - name: Static checks
         run: go vet ./...
       - name: Linux race tests
@@ -37,6 +41,10 @@ jobs:
       - name: Windows tests including native GUI layout
         if: runner.os == 'Windows'
         run: go test -count=1 -timeout=5m ./...
+      - name: Restore tracked Windows VERSIONINFO resources
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/windows-version-resources.ps1 -Restore
       - name: Build verified Windows ZIP preview
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         shell: pwsh
