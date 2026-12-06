@@ -142,8 +142,9 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 ### 自动化测试与构建
 
-- 最新 SQLite CI：[47611755540 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755540)。
-- 最新五平台构建：[47611755490 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755490)。
+- 最新 SQLite CI：[47612663938 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663938)。
+- 最新五平台构建：[47612663905 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612663905)。
+- macOS Race、Go Vet 和 Bridge 全量 CI：[47613063542 — 运行中](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613063542)。
 - Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...` 通过。
 - Windows：`go test -count=1 -timeout=10m ./...` 通过。
 - macOS：桌面 Bridge 编译通过。
@@ -183,7 +184,7 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 20 秒 CPU Profile 的端到端吞吐为 22,406 events/s。UID 微基准约 50.6～51.6 ns/op，32 B/op，1 alloc/op。
 
-Intel Xeon 6975P Runner 的后续结果仍为端到端中位数 36,736 events/s。两个不同 CPU 型号的最新优化后基准均超过 10,000 events/s。
+Intel Xeon 6975P Runner 的最新 CI Run 47612663938 结果：端到端五次样本 37,938 / 34,732 / 38,269 / 38,292 / 38,302 events/s，中位数 38,269；SQLite 100 条批量写入中位数 38,981 events/s；UID 微基准约 35.57 ns/op。两个不同 CPU 型号的最新优化后基准均超过 10,000 events/s。
 
 ### 优化前后对比与性能边界
 
@@ -191,7 +192,8 @@ Intel Xeon 6975P Runner 的后续结果仍为端到端中位数 36,736 events/s�
 | --- | ---: |
 | EPYC 7763，逐条 SQL + 每事件随机 UID | 7,418 events/s |
 | EPYC 7763，多行 SQL + 进程序列 UID | 22,372 events/s |
-| Intel Xeon 6975P，多行 SQL + 进程序列 UID | 36,736 events/s |
+| Intel Xeon 6975P，多行 SQL + 进程序列 UID（Run 476117） | 36,736 events/s |
+| Intel Xeon 6975P，多行 SQL + 进程序列 UID（Run 476126） | 38,269 events/s |
 
 EPYC 7763 同型号 Runner 的最新结果约为旧基线的 3.0 倍。该比较来自不同 CI 执行实例，仍可能受到磁盘和宿主机负载影响，不作为严格同机 A/B 结论。
 
