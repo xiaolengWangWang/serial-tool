@@ -392,12 +392,16 @@ type failedBatchSidecar struct {
 }
 
 func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
+	return writeFailedBatchSidecarAt(dir, db, events, time.Now().UTC().UnixMilli())
+}
+
+func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt int64) (string, error) {
 	if len(events) == 0 { return "", nil }
 	meta, err := db.VolumeMetadata(context.Background())
 	if err != nil { return "", err }
 	sidecar := failedBatchSidecar{
 		FormatVersion: 1, StoreUID: meta.StoreUID, VolumeID: meta.VolumeID,
-		CreatedAt: time.Now().UTC().UnixMilli(), Events: events,
+		CreatedAt: createdAt, Events: events,
 	}
 	data, err := json.Marshal(sidecar)
 	if err != nil { return "", err }
