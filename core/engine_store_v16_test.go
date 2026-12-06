@@ -410,8 +410,10 @@ func TestEngineStoreAutoRotatesAtProduction50MiBThreshold(t *testing.T) {
 	defer newDB.Close()
 
 	var oldState, oldVolumeID string
-	var oldSequence int64
-	if err := oldDB.QueryRow("SELECT state, volume_id, sequence_no FROM volume_meta WHERE singleton=1").Scan(&oldState, &oldVolumeID, &oldSequence); err != nil {
+	var oldSequence, oldTXCount int
+	if err := oldDB.QueryRow(`SELECT m.state, m.volume_id, m.sequence_no, s.tx_count
+		FROM volume_meta m CROSS JOIN sessions s
+		WHERE m.singleton=1 AND s.session_uid='production-threshold-session'`).Scan(&oldState, &oldVolumeID, &oldSequence, &oldTXCount); err != nil {
 		t.Fatal(err)
 	}
 	var payloadLength, storedLength int
@@ -421,8 +423,8 @@ func TestEngineStoreAutoRotatesAtProduction50MiBThreshold(t *testing.T) {
 		WHERE e.event_uid='production-threshold-tx'`).Scan(&payloadLength, &storedLength, &firstBytes, &lastBytes); err != nil {
 		t.Fatal(err)
 	}
-	if oldState != "SEALED" || oldSequence != 1 {
-		t.Fatalf("old volume state=%s sequence=%d, want SEALED/1", oldState, oldSequence)
+	if oldState != "SEALED" || oldSequence != 1 || oldTXCount != 1 {
+		t.Fatalf("old volume state=%s sequence=%d tx_count=%d, want SEALED/1/1", oldState, oldSequence, oldTXCount)
 	}
 	if payloadLength != len(payload) || storedLength != len(payload) ||
 		!bytes.Equal(firstBytes, payload[:4]) || !bytes.Equal(lastBytes, payload[len(payload)-4:]) {
@@ -436,7 +438,9 @@ func TestEngineStoreAutoRotatesAtProduction50MiBThreshold(t *testing.T) {
 		WHERE m.singleton=1 AND s.session_uid='production-threshold-session'`).Scan(&newState, &previousVolumeID, &newSequence, &txCount, &rxCount); err != nil {
 		t.Fatal(err)
 	}
-	if newState != "ACTIVE" || newSequence != 2 || previousVolumeID != oldVolumeID || txCount != 1 || rxCount != 1 {
+	// Session identity and lifecycle continue across volumes, while event counters
+	// remain local to each volume by design.
+	if newState != "ACTIVE" || newSequence != 2 || previousVolumeID != oldVolumeID || txCount != 0 || rxCount != 1 {
 		t.Fatalf("new volume/session state=%s sequence=%d previous=%s tx=%d rx=%d", newState, newSequence, previousVolumeID, txCount, rxCount)
 	}
 	archive := filepath.Join(dir, "archives", filepath.Base(oldPath)+".gz")
