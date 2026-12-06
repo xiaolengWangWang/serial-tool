@@ -240,17 +240,11 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		s.mu.Unlock()
 		return result, errors.New("SQLite 分卷正在切换，请稍后重试")
 	}
-	if s.rotationErr != nil {
-		err := s.rotationErr
-		s.mu.Unlock()
-		return result, fmt.Errorf("SQLite 分卷状态异常，暂不允许恢复：%w", err)
-	}
 	recorder := s.recorder
 	if recorder == nil {
 		s.mu.Unlock()
 		return result, errors.New("SQLite Recorder 未初始化")
 	}
-	dir, storeUID, activePath, activeDB := s.dir, s.storeUID, s.path, s.db
 	resume := make(chan struct{})
 	s.rotating = true
 	s.rotationDone = resume
@@ -281,11 +275,21 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		case <-drainTicker.C:
 		}
 	}
-	s.mu.RLock()
-	closed := s.closed
-	s.mu.RUnlock()
-	if closed {
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if err != nil {
+		return result, err
+	}
+	defer lock.Close()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
 		return result, errors.New("SQLite EngineStore 正在关闭，已取消失败批次恢复")
+	}
+	err = s.refreshVolumeLocked(ctx)
+	dir, storeUID, activePath, activeDB := s.dir, s.storeUID, s.path, s.db
+	s.mu.Unlock()
+	if err != nil {
+		return result, err
 	}
 
 	path, err := resolveFailedBatchSidecarPath(dir, suppliedPath)
@@ -310,7 +314,7 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	volumes := make([]unifiedVolumeFile, 0, len(paths))
 	sourceVolumeFound := false
 	for _, volumePath := range paths {
-		volume, err := readUnifiedVolumeFile(ctx, volumePath)
+		volume, err := readUnifiedVolumeMetadata(ctx, volumePath)
 		if err != nil {
 			return result, fmt.Errorf("恢复前检查分卷 %s 失败：%w", filepath.Base(volumePath), err)
 		}

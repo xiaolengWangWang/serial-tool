@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/sqlite-unified-v1.6.0-implementation
+      - feature/sqlite-v1.6.0-multiprocess-v3
   pull_request:
     branches:
       - main

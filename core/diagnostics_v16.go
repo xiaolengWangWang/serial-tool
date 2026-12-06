@@ -124,12 +124,16 @@ func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
 	return snapshot, nil
 }
 
-func inspectDiagnosticVolume(ctx context.Context, path string) (DiagnosticVolumeReport, unifiedVolumeFile, error) {
+func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVolumeFile) (DiagnosticVolumeReport, unifiedVolumeFile, error) {
 	report := DiagnosticVolumeReport{Filename: filepath.Base(path), SizeBytes: databaseFamilySize(path)}
-	volume, err := readUnifiedVolumeFile(ctx, path)
-	if err != nil {
-		report.Error = err.Error()
-		return report, volume, err
+	volume := active
+	if path != active.path {
+		var err error
+		volume, err = readUnifiedVolumeFile(ctx, path)
+		if err != nil {
+			report.Error = err.Error()
+			return report, volume, err
+		}
 	}
 	report.StoreUID = volume.meta.StoreUID
 	report.VolumeID = volume.meta.VolumeID
@@ -306,6 +310,37 @@ func publishDiagnosticFile(tempPath, destination string) error {
 	return os.Remove(tempPath)
 }
 
+func (s *EngineStore) diagnosticVolumeList(ctx context.Context) (diagnosticStoreSnapshot, unifiedVolumeFile, []string, error) {
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if err != nil {
+		return diagnosticStoreSnapshot{}, unifiedVolumeFile{}, nil, err
+	}
+	defer lock.Close()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return diagnosticStoreSnapshot{}, unifiedVolumeFile{}, nil, errors.New("SQLite EngineStore 已关闭")
+	}
+	err = s.refreshVolumeLocked(ctx)
+	activePath := s.path
+	s.mu.Unlock()
+	if err != nil {
+		return diagnosticStoreSnapshot{}, unifiedVolumeFile{}, nil, err
+	}
+	snapshot, err := s.diagnosticSnapshot()
+	if err != nil {
+		return diagnosticStoreSnapshot{}, unifiedVolumeFile{}, nil, err
+	}
+	paths, err := listUnifiedVolumeFiles(s.dir)
+	if err != nil {
+		return diagnosticStoreSnapshot{}, unifiedVolumeFile{}, nil, err
+	}
+	// Capture the mutable volume's counters and lifecycle alongside its
+	// identity. Per-volume integrity checks can run after releasing the lock.
+	active, err := readUnifiedVolumeFile(ctx, activePath)
+	return snapshot, active, paths, err
+}
+
 // ExportDiagnosticBundle writes a metadata-only support package. It deliberately
 // excludes raw packet payloads, target addresses, user settings and credentials.
 func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination string) (DiagnosticBundleResult, error) {
@@ -322,8 +357,10 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 	// long enough to copy the state snapshot. Packet writes continue through the WAL.
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
-	snapshot, err := s.diagnosticSnapshot()
-	if err != nil { return result, err }
+	snapshot, active, paths, err := s.diagnosticVolumeList(ctx)
+	if err != nil {
+		return result, err
+	}
 
 	report := DiagnosticReport{
 		FormatVersion: diagnosticBundleFormatVersion,
@@ -339,11 +376,9 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 	}
 	if snapshot.lastRotationError != "" { report.LastRotationError = snapshot.lastRotationError }
 
-	paths, err := listUnifiedVolumeFiles(snapshot.dir)
-	if err != nil { return result, fmt.Errorf("读取分卷文件列表失败：%w", err) }
 	chain := make([]unifiedVolumeFile, 0, len(paths))
 	for _, path := range paths {
-		volumeReport, volume, inspectErr := inspectDiagnosticVolume(ctx, path)
+		volumeReport, volume, inspectErr := inspectDiagnosticVolume(ctx, path, active)
 		report.Volumes = append(report.Volumes, volumeReport)
 		if inspectErr != nil {
 			report.VolumeChainValid = false

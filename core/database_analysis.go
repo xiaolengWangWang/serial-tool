@@ -142,6 +142,38 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 	}
 	sort.Strings(names)
 	ctx,cancel:=context.WithTimeout(context.Background(),analysisTimeout);defer cancel()
+	// An EngineStore directory uses the same lock as publication and commits.
+	// Pin all selected snapshots before unlocking so the query sees one cut
+	// across the volume chain. Exported files can still be analyzed offline.
+	var snapshotLock *os.File
+	if _, err := os.Stat(filepath.Join(dir, storeMutationLock)); err == nil {
+		snapshotLock, err = lockStoreFile(ctx, dir, storeMutationLock)
+		if err != nil {
+			return "", err
+		}
+		defer func() {
+			if snapshotLock != nil {
+				_ = snapshotLock.Close()
+			}
+		}()
+		paths, err := listUnifiedVolumeFiles(dir)
+		if err != nil {
+			return "", err
+		}
+		volumes := make([]unifiedVolumeFile, 0, len(paths))
+		for _, path := range paths {
+			volume, err := readUnifiedVolumeMetadata(ctx, path)
+			if err != nil {
+				return "", err
+			}
+			volumes = append(volumes, volume)
+		}
+		if err := validateUnifiedVolumeChain(volumes); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	fromMS,toMS:=from.UTC().UnixMilli(),to.UTC().UnixMilli()
 	const filter=` FROM events e JOIN sessions s ON s.id=e.session_id
 		WHERE e.created_at BETWEEN ? AND ? AND (?='ALL' OR e.direction=?)
@@ -155,7 +187,23 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 		defer db.Close()
 		tx,err:=db.BeginTx(ctx,&sql.TxOptions{ReadOnly:true});if err!=nil{return "",fmt.Errorf("打开分卷 %s 只读快照失败：%w",name,err)}
 		defer tx.Rollback()
-		src:=&analysisSource{name:name,tx:tx}
+		if snapshotLock != nil {
+			// SQLite pins its read view at the first read, not at BEGIN.
+			var volumeID string
+			if err := tx.QueryRowContext(ctx, "SELECT volume_id FROM volume_meta WHERE singleton=1").Scan(&volumeID); err != nil {
+				return "", fmt.Errorf("固定分卷 %s 只读快照失败：%w", name, err)
+			}
+		}
+		sources = append(sources, &analysisSource{name: name, tx: tx})
+	}
+	if snapshotLock != nil {
+		if err := snapshotLock.Close(); err != nil {
+			return "", err
+		}
+		snapshotLock = nil
+	}
+	for _, src := range sources {
+		name, tx := src.name, src.tx
 		err=tx.QueryRowContext(ctx,`SELECT COUNT(*),
 			COALESCE(SUM(CASE WHEN e.direction='RX' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN e.direction='TX' THEN 1 ELSE 0 END),0),
@@ -168,7 +216,6 @@ func AnalyzeDatabases(dir string, filenames []string, start, end, direction stri
 			COALESCE(NULLIF(e.transport,''),s.transport),e.endpoint,e.connection_id,e.payload_len,e.summary,
 			COALESCE(e.request_id,''),s.session_uid`+filter+` ORDER BY e.created_at DESC,e.id DESC LIMIT ?`,append(args,limit)...)
 		if err!=nil{return "",fmt.Errorf("读取事件分卷 %s 失败：%w",name,err)}
-		sources=append(sources,src)
 		p,ok,err:=src.next();if err!=nil{return "",fmt.Errorf("读取事件分卷 %s 失败：%w",name,err)}
 		if ok{heap.Push(queue,p)}
 	}

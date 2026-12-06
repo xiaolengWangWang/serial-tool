@@ -24,7 +24,7 @@ type vBridge struct {
 	stop      chan struct{}
 	once      sync.Once
 	dropped   uint64 // 断线/重连期间被丢弃的字节数(原子)
-	sessionID int64  // 该桥接的 SQLite 会话 ID(0 表示不记录)
+	sessionID int64  // 该桥接的 SQLite 会话 ID
 }
 
 // VSerialInfo 描述一个后台虚拟串口桥接。
@@ -70,7 +70,11 @@ func (e *Engine) AddVirtualSerial(addr string) (VSerialInfo, error) {
 
 	// TCP 连接放到后台:服务端未启动时也允许先创建虚拟串口,
 	// 由 vDialLoop 统一负责首次连接与断线重连(conn 初始为 nil)。
-	sessionID, _ := e.store.NewSession("虚拟串口", addr, "") // 失败则 sessionID=0,不记录数据
+	sessionID, err := e.store.NewSession("虚拟串口", addr, "")
+	if err != nil {
+		dev.close()
+		return VSerialInfo{}, err
+	}
 	b := &vBridge{id: id, addr: addr, link: dev.link, master: dev.master, close: dev.close, stop: make(chan struct{}), sessionID: sessionID}
 	e.Lock()
 	e.vbridges[id] = b
@@ -91,8 +95,8 @@ func (e *Engine) vPtmxReader(b *vBridge) {
 	for {
 		n, err := b.master.Read(buf)
 		if n > 0 {
-			if b.sessionID != 0 {
-				_ = e.store.ReceivedForSession(b.sessionID, fmt.Sprintf("虚拟串口 #%d 发送", b.id), append([]byte(nil), buf[:n]...))
+			if err := e.store.ReceivedForSession(b.sessionID, fmt.Sprintf("虚拟串口 #%d 发送", b.id), buf[:n]); err != nil {
+				e.emitLog(fmt.Sprintf("SQLite 事件写入失败: %v", err))
 			}
 			b.mu.Lock()
 			c := b.conn
@@ -148,8 +152,8 @@ func (e *Engine) vDialLoop(b *vBridge) {
 			n, rerr := conn.Read(rbuf)
 			if n > 0 {
 				_, _ = b.master.Write(rbuf[:n])
-				if b.sessionID != 0 {
-					_ = e.store.ReceivedForSession(b.sessionID, fmt.Sprintf("虚拟串口 #%d 接收", b.id), append([]byte(nil), rbuf[:n]...))
+				if err := e.store.ReceivedForSession(b.sessionID, fmt.Sprintf("虚拟串口 #%d 接收", b.id), rbuf[:n]); err != nil {
+					e.emitLog(fmt.Sprintf("SQLite 事件写入失败: %v", err))
 				}
 			}
 			if rerr != nil {
@@ -214,9 +218,7 @@ func (e *Engine) RemoveVirtualSerial(id int) {
 	if b.close != nil {
 		b.close()
 	}
-	if b.sessionID != 0 {
-		e.store.EndSessionID(b.sessionID)
-	}
+	e.store.EndSessionID(b.sessionID)
 	e.emitLog(fmt.Sprintf("虚拟串口 #%d 已停止", id))
 }
 

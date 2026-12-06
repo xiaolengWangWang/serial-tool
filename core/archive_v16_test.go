@@ -48,3 +48,29 @@ func TestRestoreRejectsCorruptedArchiveAndOversizedPayload(t *testing.T) {
 	if _,err:=RestoreSQLiteArchive(context.Background(),archive,filepath.Join(dir,"small.sqlite3"),1);err==nil{t.Fatal("oversized archive accepted")}
 	if _,err:=RestoreSQLiteArchive(context.Background(),archive,filepath.Join(dir,"bad.sqlite3"),DefaultArchiveRestoreLimit);err==nil{t.Fatal("corrupt archive accepted")}
 }
+
+func TestArchiveRecoversPublishedGzipWithoutManifest(t *testing.T) {
+	dir := t.TempDir()
+	source := unifiedVolumePath(dir, 1)
+	db := openTestUnifiedDB(t, source)
+	ctx := context.Background()
+	if err := db.Seal(ctx, time.Now().UTC().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveSealedVolume(ctx, dir, source); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "archives", filepath.Base(source)+".gz")
+	if err := os.Remove(archive + ".manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveSealedVolume(ctx, dir, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSQLiteArchive(ctx, archive, filepath.Join(dir, "restored.sqlite3"), DefaultArchiveRestoreLimit); err != nil {
+		t.Fatal(err)
+	}
+}

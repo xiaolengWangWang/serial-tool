@@ -247,12 +247,17 @@ type UnifiedSessionSnapshot struct {
 	Session UnifiedSession
 	State string
 	EndedAt int64
+	ownerUID string
 }
 
 
 // EnsureSession creates the per-volume row for a stable cross-volume session UID.
 // Reusing a UID with different protocol, target or start time is rejected.
 func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) error {
+	return u.ensureSession(ctx, session, "")
+}
+
+func (u *UnifiedDB) ensureSession(ctx context.Context, session UnifiedSession, ownerUID string) error {
 	if ctx == nil { ctx = context.Background() }
 	if strings.TrimSpace(session.UID) == "" { return errors.New("session_uid 不能为空") }
 	switch session.Protocol {
@@ -272,10 +277,23 @@ func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) e
 	var volumeState string
 	if err := tx.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&volumeState); err != nil { return err }
 	if volumeState != "ACTIVE" { return fmt.Errorf("分卷已封存，不能创建新会话：%s", volumeState) }
-	if _, err := tx.ExecContext(ctx,
+	result, err := tx.ExecContext(ctx,
 		"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
-		session.UID, session.Protocol, session.Transport, session.Target, session.ConfigJSON, session.StartedAt); err != nil {
+		session.UID, session.Protocol, session.Transport, session.Target, session.ConfigJSON, session.StartedAt)
+	if err != nil {
 		return fmt.Errorf("创建会话 %s 失败：%w", session.UID, err)
+	}
+	if ownerUID != "" {
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted != 1 {
+			return fmt.Errorf("session_uid %s 已存在", session.UID)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO session_owners(session_uid, owner_uid) VALUES (?, ?)", session.UID, ownerUID); err != nil {
+			return err
+		}
 	}
 	var protocol, transport, target string
 	var startedAt int64
@@ -296,20 +314,46 @@ func (u *UnifiedDB) SessionSnapshots(ctx context.Context) ([]UnifiedSessionSnaps
 	if ctx == nil { ctx = context.Background() }
 	var out []UnifiedSessionSnapshot
 	err := u.WithRead(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT session_uid,protocol,transport,target,config_json,
-			started_at,COALESCE(ended_at,0),state FROM sessions ORDER BY started_at,session_uid`)
-		if err != nil { return err }
-		defer rows.Close()
-		for rows.Next() {
-			var item UnifiedSessionSnapshot
-			if err := rows.Scan(&item.Session.UID,&item.Session.Protocol,&item.Session.Transport,
-				&item.Session.Target,&item.Session.ConfigJSON,&item.Session.StartedAt,
-				&item.EndedAt,&item.State); err != nil { return err }
-			out = append(out,item)
-		}
-		return rows.Err()
+		var err error
+		out, err = readSessionSnapshots(ctx, tx)
+		return err
 	})
-	return out,err
+	return out, err
+}
+
+type sessionSnapshotReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readSessionSnapshots(ctx context.Context, db sessionSnapshotReader) ([]UnifiedSessionSnapshot, error) {
+	var hasOwners bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_owners')").Scan(&hasOwners); err != nil {
+		return nil, err
+	}
+	query := `SELECT s.session_uid,s.protocol,s.transport,s.target,s.config_json,
+		s.started_at,COALESCE(s.ended_at,0),s.state,`
+	if hasOwners {
+		query += `COALESCE(o.owner_uid,'') FROM sessions s LEFT JOIN session_owners o ON o.session_uid=s.session_uid`
+	} else {
+		query += `'' FROM sessions s`
+	}
+	rows, err := db.QueryContext(ctx, query+" ORDER BY s.started_at,s.session_uid")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var snapshots []UnifiedSessionSnapshot
+	for rows.Next() {
+		var item UnifiedSessionSnapshot
+		if err := rows.Scan(&item.Session.UID, &item.Session.Protocol, &item.Session.Transport,
+			&item.Session.Target, &item.Session.ConfigJSON, &item.Session.StartedAt,
+			&item.EndedAt, &item.State, &item.ownerUID); err != nil {
+			return nil, err
+		}
+		snapshots = append(snapshots, item)
+	}
+	return snapshots, rows.Err()
 }
 
 // RestoreSession recreates session identity in a new volume without copying
@@ -325,7 +369,7 @@ func (u *UnifiedDB) RestoreSession(ctx context.Context, snapshot UnifiedSessionS
 	default:
 		return fmt.Errorf("不支持的会话状态：%q",snapshot.State)
 	}
-	if err := u.EnsureSession(ctx,snapshot.Session); err != nil { return err }
+	if err := u.ensureSession(ctx,snapshot.Session,snapshot.ownerUID); err != nil { return err }
 	if snapshot.State == "OPEN" { return nil }
 	u.mu.RLock()
 	defer u.mu.RUnlock()

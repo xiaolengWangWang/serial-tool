@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
 )
 
 const (
@@ -19,10 +18,8 @@ const (
 )
 
 type engineSession struct {
-	uid, mode, protocol, transport, target, configJSON string
+	uid, protocol, transport, target, configJSON string
 	startedAt int64
-	endedAt int64
-	state string
 }
 
 type EngineStore struct {
@@ -31,7 +28,9 @@ type EngineStore struct {
 	db *UnifiedDB
 	recorder *UnifiedRecorder
 	dir, path string
-	storeUID, volumeID, previousVolumeID string
+	storeUID, volumeID string
+	ownerUID string
+	lease *os.File
 	volumeSeq int64
 	volumeLimit int64
 	captureKey, currentSession string
@@ -42,7 +41,6 @@ type EngineStore struct {
 	settingsPath string
 	rotating bool
 	rotationDone chan struct{}
-	rotationErr error
 	lastRotationError error
 	rotationRetryAt time.Time
 	archiveRetryAt time.Time
@@ -56,30 +54,43 @@ func OpenEngineStore(dir string) (*EngineStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil { return nil, fmt.Errorf("创建数据目录失败：%w", err) }
 	abs, err := filepath.Abs(dir)
 	if err != nil { return nil, fmt.Errorf("解析数据目录失败：%w", err) }
-	db, meta, err := openLatestUnifiedVolume(abs)
-	if err != nil { return nil, fmt.Errorf("打开 SQLite v1.6 事件分卷失败：%w", err) }
-	rec, err := NewUnifiedRecorder(db)
-	if err != nil { _ = db.Close(); return nil, err }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock, err := lockStoreFile(ctx, abs, storeMutationLock)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	ownerUID, lease, err := createStoreLease(abs)
+	if err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = lease.Close()
+			_ = os.Remove(lease.Name())
+		}
+	}()
+	db, meta, err := openLatestUnifiedVolume(ctx, abs)
+	if err != nil {
+		return nil, fmt.Errorf("打开 SQLite v1.6 事件分卷失败：%w", err)
+	}
 
 	s := &EngineStore{
-		db: db, recorder: rec, dir: abs, path: db.Path(),
-		storeUID: meta.StoreUID, volumeID: meta.VolumeID, previousVolumeID: meta.PreviousVolumeID,
-		volumeSeq: meta.Sequence, volumeLimit: unifiedVolumeSizeLimit,
+		dir: abs, volumeLimit: unifiedVolumeSizeLimit, ownerUID: ownerUID, lease: lease,
 		sessions: make(map[string]engineSession), background: make(map[int64]engineSession),
 		settings: make(map[string]string), settingsPath: filepath.Join(abs, engineSettingsName),
 		rotationStop: make(chan struct{}), rotationLoopDone: make(chan struct{}),
-		archiveRetryAt: time.Now().Add(2*time.Second),
+		archiveRetryAt: time.Now().Add(2 * time.Second),
 	}
+	s.bindVolume(db, meta)
 	if err := s.loadSettings(); err != nil {
-		_ = rec.Close(context.Background())
 		_ = db.Close()
 		return nil, fmt.Errorf("读取新版设置文件失败：%w", err)
 	}
-	if err := s.loadSessionSnapshots(context.Background()); err != nil {
-		_ = rec.Close(context.Background())
-		_ = db.Close()
-		return nil, fmt.Errorf("恢复分卷会话快照失败：%w", err)
-	}
+	s.recorder = newUnifiedRecorder(s.writeActiveBatch)
+	opened = true
 	go s.rotationLoop()
 	return s, nil
 }
@@ -135,28 +146,28 @@ func makeEngineSession(mode, endpoint, parameters, uid string, startedAt int64) 
 	}
 	if startedAt <= 0 { startedAt = time.Now().UTC().UnixMilli() }
 	return engineSession{
-		uid: uid, mode: mode, protocol: protocol, transport: transport,
+		uid: uid, protocol: protocol, transport: transport,
 		target: endpoint, configJSON: string(config), startedAt: startedAt,
 	}, nil
 }
 
 func (s *EngineStore) StartSession(mode, endpoint, parameters string) error {
-	if err := s.lockActive(); err != nil { return err }
+	unlock, err := s.lockActive()
+	if err != nil { return err }
 	uid := s.captureKey
 	s.captureKey = ""
 	session, err := makeEngineSession(mode, endpoint, parameters, uid, time.Now().UTC().UnixMilli())
-	if err != nil { s.mu.Unlock(); return err }
-	if err := s.db.EnsureSession(context.Background(), UnifiedSession{
+	if err != nil { unlock(); return err }
+	if err := s.db.ensureSession(context.Background(), UnifiedSession{
 		UID: session.uid, Protocol: session.protocol, Transport: session.transport,
 		Target: session.target, ConfigJSON: session.configJSON, StartedAt: session.startedAt,
-	}); err != nil {
-		s.mu.Unlock()
+	}, s.ownerUID); err != nil {
+		unlock()
 		return fmt.Errorf("创建通信会话失败：%w", err)
 	}
-	session.state = "OPEN"
 	s.sessions[session.uid] = session
 	s.currentSession = session.uid
-	s.mu.Unlock()
+	unlock()
 
 	_ = s.enqueueEvent(UnifiedEvent{
 		SessionUID: session.uid, Protocol: session.protocol, Transport: session.transport,
@@ -169,26 +180,21 @@ func (s *EngineStore) StartSession(mode, endpoint, parameters string) error {
 }
 
 func (s *EngineStore) EndSession() {
-	if err := s.lockActive(); err != nil { return }
+	unlock, err := s.lockActive()
+	if err != nil { return }
+	defer unlock()
 	uid := s.currentSession
-	if uid == "" { s.mu.Unlock(); return }
-	session, ok := s.sessions[uid]
-	if ok {
-		endedAt := time.Now().UTC().UnixMilli()
-		if err := s.db.EndSession(context.Background(), uid, endedAt); err == nil {
-			session.state, session.endedAt = "CLOSED", endedAt
-			s.sessions[uid] = session
-		}
-	}
+	if uid == "" { return }
+	_ = s.db.EndSession(context.Background(), uid, time.Now().UTC().UnixMilli())
 	s.currentSession = ""
-	s.mu.Unlock()
 }
 
 func (s *EngineStore) sessionForKey(key string) (engineSession, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if key != "" {
-		if session, ok := s.sessions[key]; ok { return session, true }
+		session, ok := s.sessions[key]
+		return session, ok
 	}
 	if s.currentSession != "" {
 		session, ok := s.sessions[s.currentSession]
@@ -261,7 +267,6 @@ func (s *EngineStore) enqueueEvent(event UnifiedEvent) error {
 	for {
 		s.mu.RLock()
 		if s.closed { s.mu.RUnlock(); return errors.New("SQLite Recorder 已关闭") }
-		if s.rotationErr != nil { err:=s.rotationErr;s.mu.RUnlock();return fmt.Errorf("SQLite 分卷切换失败，写入已暂停：%w",err) }
 		if s.rotating {
 			done:=s.rotationDone
 			s.mu.RUnlock()
@@ -285,29 +290,29 @@ func (s *EngineStore) enqueueEvent(event UnifiedEvent) error {
 }
 
 func (s *EngineStore) RecentSessions(limit int) ([]SessionInfo, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed || s.db==nil{return nil,errors.New("SQLite EngineStore 已关闭")}
+	unlock, err := s.lockActive()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return s.db.RecentSessions(context.Background(), limit)
 }
 
 func (s *EngineStore) NewSession(mode, endpoint, parameters string) (int64, error) {
-	if err := s.lockActive(); err != nil { return 0, err }
+	unlock, err := s.lockActive()
+	if err != nil { return 0, err }
+	defer unlock()
 	session, err := makeEngineSession(mode, endpoint, parameters, "", time.Now().UTC().UnixMilli())
-	if err != nil { s.mu.Unlock(); return 0, err }
-	if err := s.db.EnsureSession(context.Background(), UnifiedSession{
+	if err != nil { return 0, err }
+	if err := s.db.ensureSession(context.Background(), UnifiedSession{
 		UID: session.uid, Protocol: session.protocol, Transport: session.transport,
 		Target: session.target, ConfigJSON: session.configJSON, StartedAt: session.startedAt,
-	}); err != nil {
-		s.mu.Unlock()
+	}, s.ownerUID); err != nil {
 		return 0, fmt.Errorf("创建后台会话失败：%w", err)
 	}
-	session.state = "OPEN"
-	s.sessions[session.uid] = session
 	s.nextBackground++
 	handle := s.nextBackground
 	s.background[handle] = session
-	s.mu.Unlock()
 	return handle, nil
 }
 
@@ -327,31 +332,30 @@ func (s *EngineStore) ReceivedForSession(handle int64, source string, data []byt
 		SessionUID: session.uid, Protocol: session.protocol, Transport: session.transport,
 		Target: session.target, ConfigJSON: session.configJSON, StartedAt: session.startedAt,
 		Direction: direction, EventType: "FRAME", Status: "SUCCESS",
-		ConnectionID: fmt.Sprintf("vserial-%d", handle), Endpoint: session.target,
+		ConnectionID: "vserial-" + session.uid, Endpoint: session.target,
 		Leg: "network", CreatedAt: time.Now().UTC().UnixMilli(), Payload: data,
 		Summary: eventSummary(source, direction, data), MetaJSON: string(meta),
 	})
 }
 
 func (s *EngineStore) EndSessionID(handle int64) {
-	if err := s.lockActive(); err != nil { return }
+	unlock, err := s.lockActive()
+	if err != nil { return }
+	defer unlock()
 	session, ok := s.background[handle]
 	delete(s.background, handle)
 	if ok {
-		endedAt:=time.Now().UTC().UnixMilli()
-		if err:=s.db.EndSession(context.Background(),session.uid,endedAt);err==nil{
-			session.state,session.endedAt="CLOSED",endedAt
-			s.sessions[session.uid]=session
-		}
+		_ = s.db.EndSession(context.Background(), session.uid, time.Now().UTC().UnixMilli())
 	}
-	s.mu.Unlock()
 }
 
 func (s *EngineStore) loadSettings() error {
 	data, err := os.ReadFile(s.settingsPath)
-	if os.IsNotExist(err) { return nil }
+	if os.IsNotExist(err) || (err == nil && len(data) == 0) {
+		s.settings = make(map[string]string)
+		return nil
+	}
 	if err != nil { return err }
-	if len(data) == 0 { return nil }
 	var settings map[string]string
 	if err := json.Unmarshal(data, &settings); err != nil { return fmt.Errorf("解析 %s：%w", filepath.Base(s.settingsPath), err) }
 	if settings == nil { settings = make(map[string]string) }
@@ -360,16 +364,29 @@ func (s *EngineStore) loadSettings() error {
 }
 
 func (s *EngineStore) GetSetting(key string) string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		defer lock.Close()
+		_ = s.loadSettings()
+	}
 	return s.settings[key]
 }
 
 func (s *EngineStore) SetSetting(key, value string) error {
+	if strings.TrimSpace(key) == "" { return errors.New("设置键不能为空") }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if err != nil { return err }
+	defer lock.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed { return errors.New("SQLite EngineStore 已关闭") }
-	if strings.TrimSpace(key) == "" { return errors.New("设置键不能为空") }
+	if err := s.loadSettings(); err != nil { return err }
 	s.settings[key] = value
 	data, err := json.MarshalIndent(s.settings, "", "  ")
 	if err != nil { return err }
@@ -392,7 +409,12 @@ type failedBatchSidecar struct {
 }
 
 func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
-	return writeFailedBatchSidecarAt(dir, db, events, time.Now().UTC().UnixMilli())
+		for at := time.Now().UTC().UnixMilli(); ; at++ {
+		path, err := writeFailedBatchSidecarAt(dir, db, events, at)
+		if !os.IsExist(err) {
+			return path, err
+		}
+	}
 }
 
 func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt int64) (string, error) {
@@ -441,25 +463,30 @@ func (s *EngineStore) Close() error {
 	// rotationMu while reading immutable volume files but does not hold s.mu.
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
-	s.mu.RLock()
-	rec, db := s.recorder, s.db
-	s.mu.RUnlock()
-	if rec==nil || db==nil{return nil}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	err := rec.Close(ctx)
-	ctxErr := ctx.Err()
-	cancel()
-	if err != nil {
-		if ctxErr != nil {
-			return fmt.Errorf("关闭 SQLite Recorder 超时；数据库连接保持打开以避免并发关闭：%w", ctxErr)
-		}
-		sidecarPath, sidecarErr := writeFailedBatchSidecar(s.dir, db, rec.FailedEvents())
-		if sidecarErr != nil {
-			_ = db.Close()
-			return errors.Join(fmt.Errorf("SQLite Recorder 关闭失败：%w", err), fmt.Errorf("写入失败批次 sidecar 失败：%w", sidecarErr))
-		}
-		_ = db.Close()
-		return fmt.Errorf("SQLite Recorder 关闭失败，未提交批次已保存在 %s：%w", sidecarPath, err)
+	defer cancel()
+	err := s.recorder.Close(ctx)
+	if ctx.Err() != nil {
+		return fmt.Errorf("关闭 SQLite Recorder 超时；数据库连接保持打开以避免并发关闭：%w", ctx.Err())
 	}
-	return db.Close()
+	s.mu.RLock()
+	db := s.db
+	s.mu.RUnlock()
+	if err != nil {
+		path, sidecarErr := writeFailedBatchSidecar(s.dir, db, s.recorder.FailedEvents())
+		if sidecarErr != nil {
+			err = errors.Join(err, fmt.Errorf("写入失败批次 sidecar 失败：%w", sidecarErr))
+		} else {
+			err = fmt.Errorf("SQLite Recorder 关闭失败，未提交批次已保存在 %s：%w", path, err)
+		}
+	}
+	closeErr := db.Close()
+	// The descriptor releases the lease even if another operation is waiting
+	// on the directory lock. A failed cleanup leaves a recoverable stale file.
+	lock, lockErr := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if lockErr != nil {
+		return errors.Join(err, closeErr, lockErr, s.lease.Close())
+	}
+	defer lock.Close()
+	return errors.Join(err, closeErr, s.lease.Close(), os.Remove(s.lease.Name()))
 }

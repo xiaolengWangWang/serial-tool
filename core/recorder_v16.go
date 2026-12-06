@@ -314,9 +314,16 @@ type UnifiedRecorder struct {
 
 func NewUnifiedRecorder(db *UnifiedDB) (*UnifiedRecorder, error) {
 	if db == nil { return nil, errors.New("UnifiedDB 不能为空") }
-	r := &UnifiedRecorder{db:db, queue:make(chan UnifiedEvent,4096), batchSize:100, flush:150*time.Millisecond, done:make(chan struct{})}
+	return newUnifiedRecorder(db.InsertEventsBatch), nil
+}
+
+func newUnifiedRecorder(writeBatch func(context.Context, []UnifiedEvent) error) *UnifiedRecorder {
+	r := &UnifiedRecorder{
+		writeBatch: writeBatch, queue: make(chan UnifiedEvent, 4096),
+		batchSize: 100, flush: 150 * time.Millisecond, done: make(chan struct{}),
+	}
 	go r.run()
-	return r,nil
+	return r
 }
 
 type EnqueueResult string
@@ -480,6 +487,7 @@ func (r *UnifiedRecorder) FailedEvents() []UnifiedEvent {
 
 func isRetryableSQLiteError(err error) bool {
 	if err == nil { return false }
+	if errors.Is(err, errStoreLockBusy) { return true }
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "database is locked") ||
 		strings.Contains(message, "database is busy") ||
