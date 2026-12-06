@@ -3,121 +3,141 @@
 - 记录日期：2026-12-06
 - 仓库：xiaolengWangWang/serial-tool
 - 分支：`feature/sqlite-unified-v1.6.0-implementation`
-- 最新自动化验证代码提交：`5ad7e616ae9de1e8d2cf8be3bb6ded5e085972b8`
-- Draft PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)
-- 最新 SQLite CI 与分层基准：[47605999119 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47605999119)
-- 五平台构建：[47603775142 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775142)
+- 产品版本：CommBox 0.11.10 / VirtualCOM 版本随当前安装包
+- SQLite 规范：v1.6.0，内部 Schema v2
+- PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
+- 最新完整 SQLite CI：[47609559220 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559220)
+- 五平台构建及产物检查：[47609559198 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559198)
+- 最新 CPU/内存剖析工作流：已加入 CI，等待结果；DMG 挂载验证也已加入下一轮构建工作流
 
 ## 1. SQLite v1.6.0 自动化验收
 
 | 检查项 | 结果 |
 | --- | --- |
-| Windows `go test ./...` | 通过 |
-| Linux `go test -race ./...` | 通过 |
+| Windows `go test -count=1 ./...` | 通过 |
+| Linux `go test -race -count=1 ./...` | 通过 |
 | Linux `go vet ./...` | 通过 |
 | `go mod tidy -diff` | 通过 |
 | macOS desktop bridge 编译 | 通过 |
-| 50 MiB 生产阈值自动切卷回归测试 | 通过 |
-| 诊断包导出期间并发写入回归测试 | 通过 |
+| Engine 生产 50 MiB 阈值自动切卷 | 通过 |
+| 13 卷 / 12 次连续切卷及跨卷查询 | 通过 |
+| 诊断导出期间并发写入 | 通过 |
+| 失败批次 sidecar 恢复 | 通过 |
+| 205 条 sidecar 分批恢复 | 通过 |
+| Windows/macOS 恢复 UI 编译 | 通过 |
 
-`TestEngineStoreAutoRotatesAtProduction50MiBThreshold` 使用 52 MiB 载荷，验证真实默认阈值下的切卷、旧卷数据完整性、新旧卷链路、跨卷会话 UID、分卷本地计数及归档清单。
+### 自动切卷和跨卷查询
 
-诊断包导出期间不再长时间持有 `EngineStore.mu` 读锁；复制诊断快照时短暂持锁，导出期间普通通信写入可继续进入 WAL。并发回归测试已在 Linux Race 和 Windows 测试中通过。关闭数据库时通过 `rotationMu` 与诊断导出串行化，避免导出期间关闭数据库连接。
+- 默认阈值 50 MiB，后台每 500 ms 检查数据库、WAL、SHM 总大小。
+- `TestEngineStoreAutoRotatesAtProduction50MiBThreshold` 使用 52 MiB 载荷验证真实生产阈值。
+- `TestEngineStoreLongRunningMultiVolumeQueryContinuity` 实际执行 12 次连续切卷，形成 13 卷；验证 Volume ID / Previous Volume ID 链、Session UID 连续性、每卷本地计数、gzip 归档清单和跨卷时间顺序查询。
+- 13 卷自动化压力测试通过；小时级现场持续运行仍需补充。
 
-## 2. Recorder 分层性能实测
+### 失败批次恢复
 
-最新 CI：`47605999119`，Linux AMD64 / Go 1.26.0，命令使用 `-benchtime=10s -count=5`。
+新增 `EngineStore.RecoverFailedBatchSidecar`：
 
-### Recorder 端到端（入队至持久化）
+- 校验 sidecar 位于当前数据目录，Store UID 和来源 Volume ID 匹配。
+- 暂停新事件进入 Recorder，等待已接受事件排空。
+- 校验完整分卷链，在所有分卷中扫描 event_uid。
+- 已存在事件逐字段比较会话元数据、事件元数据和原始 BLOB；一致则跳过，不一致则拒绝恢复。
+- 只补入全卷链中确认缺失的事件，每 100 条一批。
+- 中途退出可重新执行；已提交事件会被重新识别并跳过。
+- 原始 sidecar 保留，不自动删除，不盲目重放提交结果不确定的批次。
 
-| 样本 | 吞吐 |
+回归覆盖：活动卷内已提交/缺失事件、跨封存卷和活动卷核对、205 条分批恢复、重复执行幂等、跨 Store 拒绝和内容不一致拒绝。
+
+Windows 数据库管理窗口和 macOS 分析中心均已增加“恢复失败批次”入口。当前通过的是编译和自动化测试，桌面实机点击演练尚未完成。
+
+## 2. Recorder 性能实测
+
+基准环境：Go 1.26.0、Linux AMD64、`-benchtime=10s -count=5`。
+
+### 端到端吞吐
+
+| Runner CPU | 五次样本（events/s） | 中位数 | 平均值 |
+| --- | --- | ---: | ---: |
+| AMD EPYC 9V45 96-Core（Run 47608766825） | 16,383 / 13,782 / 16,098 / 16,320 / 16,239 | 16,239 | 15,764 |
+| AMD EPYC 7763 64-Core（Run 47609559220） | 7,476 / 7,418 / 7,403 / 7,451 / 7,415 | 7,418 | 7,433 |
+
+最新 EPYC 7763 Runner 的分层结果：
+
+| 测试 | 五次结果范围 |
 | --- | ---: |
-| 1 | 10,091 events/s |
-| 2 | 10,648 events/s |
-| 3 | 10,679 events/s |
-| 4 | 10,732 events/s |
-| 5 | 11,585 events/s |
+| Recorder 入队 | 2,287,392～2,420,204 events/s |
+| SQLite 100 条批量事务 | 12,280～12,333 events/s |
+| Recorder 端到端 | 7,403～7,476 events/s |
 
-- 中位数：**10,679 events/s**
-- 平均值：**10,747 events/s**
-- 最低值：**10,091 events/s**
-- 五次均超过 10,000 events/s，本次 Linux CI 基准达到 10,000 events/s 验收线。
+**性能结论：10,000 events/s 尚未达到跨 Runner 稳定验收。** 不同 Runner CPU 型号下吞吐差异明显。较快 Runner 的结果不能代替现场性能，较慢 Runner 的结果也不能单独证明代码回归。当前 CI 已增加 CPU 与内存分配 profile，下一步根据热点决定是否优化批量写入或 Recorder 消费路径。不得降低同步、持久性或数据完整性保障来换吞吐。
 
-### 分层诊断数据
+## 3. 五平台构建产物检查
 
-| 测试 | 五次结果 | 说明 |
-| --- | --- | --- |
-| Recorder Enqueue | 3,369,704～3,893,991 events/s | 内存队列、生产者同步与载荷所有权复制 |
-| SQLite 100 条批量事务 | 19,853～20,846 events/s | 独立数据库批量写入路径 |
-| Recorder Commit Throughput | 10,091～11,585 events/s | 完整入队到持久化路径 |
+构建 Run `47609559198` 的五个平台均成功：
 
-分层结果显示，内存入队能力和独立 SQLite 批量事务能力均高于 Recorder 端到端吞吐。后续性能分析应重点关注 Recorder 消费、批次组装、提交调度与关闭排空路径；不得通过降低持久性、跳过同步或丢弃事件提高吞吐。
+| 平台 | GitHub Artifact ZIP 大小 |
+| --- | ---: |
+| Windows x64 | 23,437,024 bytes |
+| Linux AMD64 | 7,925,355 bytes |
+| Linux ARM64 | 7,478,030 bytes |
+| macOS Intel | 5,921,148 bytes |
+| macOS Apple Silicon | 5,465,527 bytes |
 
-此前 CI 的五次中位数为 9,893 events/s，低于目标。该历史结果保留作为性能改进基线；本节以更新后的 `47605999119` 为最新结果。当前只确认 Linux CI 这一基准环境达标，不推断 Windows/macOS 或现场硬件也具有相同吞吐。
-
-## 3. 五平台构建产物
-
-GitHub Actions 五个平台均成功，以下 SHA-256 为下载后的 Artifact ZIP 摘要，与 GitHub artifact digest 一致。
-
-| Artifact | 大小（bytes） | SHA-256 |
-| --- | ---: | --- |
-| release-windows-amd64 | 23,408,245 | `8c95206b4ea4d894026e3a6b3a06380c5a2127bfe4a4d666eb68d2dd58dac517` |
-| release-linux-amd64 | 7,922,920 | `1d457aa8364711a9b689a3c6c64d0502ac249d632b4485726ea075cf9d906a89` |
-| release-linux-arm64 | 7,476,662 | `596dffe90c3dd25e71962948f5206b45ee90d4d20561a9919d69b86a93a5a161` |
-| release-darwin-amd64 | 5,904,519 | `651217242ef6cf63301d3fa4902c4a0c7d1da54b181342bf2251542531d7e7b6` |
-| release-darwin-arm64 | 5,449,401 | `4c20705817f188ace604d33580ab7c1cf2e28f17260284936736dba2fb84a78e` |
+已下载并检查该次构建产物：
 
 ### Windows
 
-- 外层构建 Artifact ZIP 完整性检查通过。
-- 完整包 `CommBox-0.11.10-Windows-x64.zip` 和 GUI 包 `CommBox-0.11.10-Windows-x64-GUI.zip` 均已展开检查。
-- 两个包的 UTF-8 文件名标志正确；通过 Python ZIP 读取逐项校验 `SHA256SUMS.txt`，所有条目匹配。
-- 完整包包含 CommBox、CommBox-CLI、VirtualCOM-GUI、VirtualCOM 和说明文档；GUI 包包含 CommBox 主程序及 GUI 所需文档。
-- 当前验收容器的 Info-ZIP 6.00 对中文 ZIP 文件名解码不正确；ZIP 内原始 UTF-8 文件名标志及内容摘要均已用 Python ZIP 解析确认正确。此现象属于当前容器解压工具的 Unicode 兼容限制，不代表 ZIP 字节内容损坏。
+- 完整包：`CommBox-0.11.10-Windows-x64.zip`。
+- GUI 包：`CommBox-0.11.10-Windows-x64-GUI.zip`。
+- 两个 ZIP 均通过 CRC / `testzip` 检查。
+- 两个包的 `SHA256SUMS.txt` 逐项校验全部匹配。
+- 完整包包含 CommBox、CommBox-CLI、VirtualCOM-GUI、VirtualCOM 和说明文档；GUI 包包含主程序及 GUI 文档。
 
 ### Linux
 
 - AMD64：ELF 64-bit x86-64，静态链接；执行 `--version` 返回 `0.11.10`。
 - ARM64：ELF 64-bit AArch64，静态链接。
-- 两个 tar.gz 均包含对应架构的可执行文件和 `CommBox-Manual.md`。
+- 两个 tar.gz 均包含对应架构的二进制和 `CommBox-Manual.md`。
 
 ### macOS
 
-- Intel 与 Apple Silicon DMG 均已下载并检查。
-- 两个 DMG 文件尾部 512 字节 UDIF trailer 的签名均为 `koly`。
-- 尚未在交互式 macOS 桌面环境完成挂载、GUI 启动及诊断包导出测试。
+- Intel DMG：5,945,106 bytes。
+- Apple Silicon DMG：5,495,099 bytes。
+- 两个 DMG 的 UDIF trailer 签名均为 `koly`，构建脚本执行 `hdiutil verify`。
+- `hdiutil create - Resource busy` 已通过最多 5 次重试、临时 DMG、校验后原子发布修复。
+- 新增 macOS Runner 挂载 DMG、检查 App、Info.plist 版本、Applications 链接和代码签名的验收步骤；最新工作流仍待完成。
+- 尚未在用户实际 macOS 桌面环境完成启动与交互式冒烟测试。
 
-## 4. 分卷与统计语义
+## 4. 诊断包和归档恢复
 
-- 默认切卷触发阈值为 50 MiB，后台每 500 ms 检查数据库、WAL 和 SHM 文件总大小。
-- 50 MiB 是触发阈值，不是单个事务或报文的硬上限；单次大载荷可能使当前卷超过阈值后才触发切卷。
-- `session_uid` 跨卷保持不变；每卷的 `event_count`、`tx_count`、`rx_count`、字节数和 RTT 统计仅累计本卷事件，不复制上一卷的计数。
-- 会话全生命周期统计需要沿分卷链按同一 `session_uid` 汇总。
-- 52 MiB 单次载荷自动切卷回归测试已通过；长时间、多卷连续压力测试仍未完成。
+- ZIP 诊断包包含运行时、分卷链、SQLite integrity / foreign_key 检查、Recorder 状态、失败批次摘要和归档清单。
+- 默认不包含原始通信 BLOB、数据库文件、gzip 归档、设备目标地址、密码和 AI 凭据。
+- 诊断导出期间只短暂持有 EngineStore 读锁，普通写入可继续进入 WAL；关闭与导出通过 rotationMu 串行化。
+- gzip 归档包含 SHA-256 清单；恢复时校验压缩文件摘要、解压后源摘要、大小上限、SQLite integrity、Schema 和 Volume 身份。
+- 归档恢复 API 自动化测试通过；原始数据库不会在归档成功后删除。
 
-## 5. 尚未完成的正式发布门槛
+## 5. 剩余正式发布门槛
 
-1. Windows 与 macOS 交互式桌面环境：启动 GUI、导出诊断包、关闭程序的实机冒烟测试。
-2. 真实串口设备或硬件 loopback 收发测试。
-3. 生产 50 MiB 阈值下长时间、多卷连续压力测试，不以单次 52 MiB 切卷测试替代。
-4. 失败批次 sidecar 人工核对与恢复流程验证；提交结果不确定时禁止盲目重放。
-5. 在 Windows/macOS 与现场目标硬件补充性能基准，验证不同平台的吞吐与持续稳定性。
-6. 完成独立代码审查。当前只能记录作者自检，不能冒充独立审查结论。
+1. Windows 和 macOS 实机启动 GUI，执行数据库多卷分析、诊断包导出、失败批次恢复和正常关闭。
+2. 真实串口设备或硬件 loopback 完成 TX/RX 连续收发、断线重连和事件持久化测试。
+3. 生产 50 MiB 阈值下进行小时级持续运行、多会话和更多卷的现场压力测试。
+4. 使用真实失败批次 sidecar 完成人工恢复演练，核对已提交跳过、缺失事件补入、原始文件保留和结果反馈。
+5. 完成 Recorder CPU/内存 profile，定义 10,000 events/s 是否为硬性发布门槛及其参考硬件；若是，需在参考环境稳定达标。
+6. 完成独立代码审查；当前没有独立审查结论。
+7. 最新 macOS DMG 挂载验证工作流完成并通过。
 
-## 6. 发布状态
+## 6. 发布控制状态
 
 - SQLite v1.6.0 自动化 CI：通过。
-- Linux Race、Windows 测试、macOS Bridge：通过。
-- Linux Recorder 端到端五次基准：全部超过 10,000 events/s。
-- 50 MiB 自动切卷与诊断并发写入回归：通过。
 - 五平台构建：通过。
-- Windows ZIP 内容与 SHA-256：通过。
-- Windows/macOS GUI 实机验收：未完成。
-- 真实串口 loopback：未完成。
-- 长时间多卷压力测试：未完成。
-- 失败批次 sidecar 人工恢复验收：未完成。
+- 五平台基础产物完整性检查：通过。
+- 50 MiB 自动切卷与 13 卷连续查询：通过。
+- 失败批次跨卷核对与幂等恢复：通过。
+- Windows/macOS GUI 恢复入口：代码已接入，实机验收待做。
+- Recorder 10,000 events/s 跨环境稳定性：未通过 / 待定义参考硬件。
 - 独立代码审查：未完成。
 - 正式 GitHub Release：未创建。
 - 正式 Tag：未创建。
 - main 合并：未执行。
-- PR #7：仍为 Draft，等待剩余发布门槛与审查后再转 Ready。
+- PR #7：保持 Draft。
+
+以上构建产物为 GitHub Actions 验收附件，不是正式 Release。所有剩余门槛完成前，不合并 main、不创建正式 Tag、不发布正式版本。
