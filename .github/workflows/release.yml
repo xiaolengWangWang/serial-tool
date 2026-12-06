@@ -214,10 +214,14 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
           tag="v$version"
-          [[ "$version" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           expected_branch="release/commbox-v$version"
           if [[ "$GITHUB_REF_NAME" != "$expected_branch" ]]; then
             echo "Release branch $GITHUB_REF_NAME does not match version $version (expected $expected_branch)" >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Refusing to reuse existing tag $tag" >&2
             exit 1
           fi
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
@@ -243,3 +247,5 @@ jobs:
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
           gh release create "$tag" --target "$GITHUB_SHA" --draft --title "$title" --notes-file build/release-notes.md build/release/*
           gh release edit "$tag" --draft=false --latest
+          published=$(gh release view "$tag" --json tagName,isDraft,isPrerelease,isLatest,assets)
+          jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false and .isPrerelease == false and .isLatest == true and ([.assets[].name] | index("SHA256SUMS.txt") != null)' <<< "$published"
