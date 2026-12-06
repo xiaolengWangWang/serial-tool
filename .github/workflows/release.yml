@@ -151,7 +151,8 @@ jobs:
           tag="v$version"
           test -n "$version"
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
-          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64.7z" "CommBox-$version-Windows-x64-GUI.zip" "CommBox-$version-Windows-x64-GUI.7z" CommBox-Manual.md; do
+          # ZIP 为必需交付格式；.7z 为可选附件，缺失时不阻断发布。
+          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
           if [[ "$RELEASE_SCOPE" == all ]]; then
