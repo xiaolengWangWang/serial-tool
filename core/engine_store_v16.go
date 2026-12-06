@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,9 +62,9 @@ func (m *contextMutex) Unlock() {
 type EngineStore struct {
 	mu sync.RWMutex
 	rotationMu contextMutex
-	// closeMu serializes Close retries. closed only stops new work; closeComplete
-	// is set only after the DB and process lease have both been released.
-	closeMu sync.Mutex
+	// closeMu serializes Close retries and allows a waiting caller to honor its
+	// own deadline instead of blocking behind another shutdown attempt.
+	closeMu contextMutex
 	closeComplete bool
 	closeErr error
 	rotationStopped bool
@@ -481,6 +482,44 @@ func (w *sidecarLimitWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (w *sidecarLimitWriter) writeJSONValue(value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}
+
+func estimateFailedBatchEventJSONBytes(event UnifiedEvent, limit int64) (int64, error) {
+	// JSON string escaping can expand each source byte to at most six bytes.
+	// Base64 payload expansion is exact. This conservative preflight bounds
+	// per-event Marshal allocation before we encode it.
+	stringsToCheck := []string{
+		event.EventUID, event.SessionUID, event.Protocol, event.Target,
+		event.ConfigJSON, event.RequestID, event.Direction, event.EventType,
+		event.Status, event.Transport, event.ConnectionID, event.Endpoint,
+		event.Leg, event.Summary, event.MetaJSON,
+	}
+	estimate := int64(512) // field names, punctuation, and integer values
+	for _, value := range stringsToCheck {
+		length := int64(len(value))
+		if length > (limit-estimate)/6 {
+			return 0, errFailedBatchSidecarTooLarge
+		}
+		estimate += length * 6
+	}
+	payloadLength := int64(len(event.Payload))
+	base64Length := (payloadLength/3)*4
+	if payloadLength%3 != 0 {
+		base64Length += 4
+	}
+	if base64Length > limit-estimate {
+		return 0, errFailedBatchSidecarTooLarge
+	}
+	return estimate + base64Length, nil
+}
+
 func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt int64) (string, error) {
 	return writeFailedBatchSidecarAtLimit(dir, db, events, createdAt, maxFailedBatchRecoveryBytes)
 }
@@ -506,8 +545,50 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	encoder := json.NewEncoder(&sidecarLimitWriter{writer: f, remaining: limit, limit: limit})
-	if err := encoder.Encode(sidecar); err != nil {
+	limited := &sidecarLimitWriter{writer: f, remaining: limit, limit: limit}
+	// Write the envelope and each event separately. json.Encoder.Encode(sidecar)
+	// marshals the entire event slice into one large temporary buffer before
+	// writing; per-event encoding bounds peak memory while preserving the exact
+	// JSON schema and base64 []byte representation used by the recovery reader.
+	header, err := json.Marshal(struct {
+		FormatVersion int `json:"format_version"`
+		StoreUID string `json:"store_uid"`
+		VolumeID string `json:"volume_id"`
+		CreatedAt int64 `json:"created_at"`
+	}{sidecar.FormatVersion, sidecar.StoreUID, sidecar.VolumeID, sidecar.CreatedAt})
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	if len(header) == 0 || header[len(header)-1] != '}' {
+		cleanup()
+		return "", errors.New("生成失败批次 sidecar 头部失败")
+	}
+	if _, err := limited.Write(header[:len(header)-1]); err != nil {
+		cleanup()
+		return "", err
+	}
+	if _, err := limited.Write([]byte(`,"events":[`)); err != nil {
+		cleanup()
+		return "", err
+	}
+	for i, event := range sidecar.Events {
+		if _, err := estimateFailedBatchEventJSONBytes(event, limit); err != nil {
+			cleanup()
+			return "", fmt.Errorf("失败批次第 %d 条事件超过 sidecar 安全编码上限：%w", i+1, err)
+		}
+		if i > 0 {
+			if _, err := limited.Write([]byte{','}); err != nil {
+				cleanup()
+				return "", err
+			}
+		}
+		if err := limited.writeJSONValue(event); err != nil {
+			cleanup()
+			return "", err
+		}
+	}
+	if _, err := limited.Write([]byte(`]}`)); err != nil {
 		cleanup()
 		return "", err
 	}
@@ -553,7 +634,9 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.closeMu.Lock()
+	if err := s.closeMu.LockContext(ctx); err != nil {
+		return fmt.Errorf("等待 SQLite EngineStore 关闭操作超时，可稍后重试：%w", err)
+	}
 	defer s.closeMu.Unlock()
 	if s.closeComplete {
 		return s.closeErr
