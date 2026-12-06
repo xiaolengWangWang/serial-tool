@@ -6,8 +6,9 @@
 - 产品版本：CommBox 0.11.10 / VirtualCOM 当前安装包版本
 - SQLite 规范：v1.6.0，内部 Schema v2
 - 最新产品代码提交：`b411a527aff57496032a25b03343d84b1127fd5b`
-- 最新 SQLite CI：[47611755540 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755540)
-- 最新五平台构建：[47611755490 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755490)
+- 最新完整 SQLite CI：[47612448520 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47612448520)
+- 五平台构建：[47611755490 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47611755490)
+- 包含 GUI 恢复超时保护的最新 CI / 五平台构建：Run 476126 正在执行
 - PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
 
 ## 1. SQLite v1.6.0 自动化验收
@@ -74,28 +75,30 @@ Windows 数据库管理窗口和 macOS 分析中心已增加“恢复失败批�
 
 ## 3. 最新 Recorder 性能结果
 
-最新 CI：Intel Xeon 6975P-C，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
+### EPYC 7763 Runner
+
+CI：`47612448520`，Linux AMD64，Go 1.26.0，`-benchtime=10s -count=5`。
 
 | 测试 | 五次结果 | 中位数 |
 | --- | --- | ---: |
-| Recorder 端到端 | 31,710 / 36,736 / 36,650 / 36,848 / 36,888 events/s | 36,736 |
-| Recorder 入队 | 3,434,368 / 3,457,264 / 3,388,288 / 3,432,915 / 3,268,943 events/s | 3,432,915 |
-| SQLite 100 条批量事务 | 37,814 / 37,973 / 38,188 / 37,886 / 37,937 events/s | 37,937 |
+| Recorder 端到端 | 21,936 / 22,397 / 22,372 / 22,349 / 22,377 events/s | 22,372 |
+| Recorder 入队 | 2,345,735 / 2,382,196 / 2,328,491 / 2,213,965 / 2,344,616 events/s | 2,344,616 |
+| SQLite 100 条批量事务 | 23,592 / 23,623 / 23,603 / 23,703 / 23,666 events/s | 23,623 |
 
-20 秒 CPU Profile 的 Recorder 端到端吞吐为 37,004 events/s。
+UID 微基准约 50.6～51.6 ns/op，32 B/op，1 alloc/op。20 秒 Profile 的端到端吞吐为 22,406 events/s。
 
-### 不同 Runner 的历史差异
+### Intel Xeon 6975P Runner
 
-| Runner CPU / 优化阶段 | Recorder 五次样本（events/s） | 中位数 |
-| --- | --- | ---: |
-| EPYC 7763，逐条 SQL、每事件随机 UID | 7,476 / 7,418 / 7,403 / 7,451 / 7,415 | 7,418 |
-| EPYC 9V74，多行 SQL、每事件随机 UID | 7,094 / 7,292 / 8,816 / 9,993 / 8,401 | 8,401 |
-| EPYC 9V45，多行 SQL、每事件随机 UID | 12,032 / 14,736 / 14,741 / 15,180 / 15,936 | 14,741 |
-| Intel Xeon 6975P，多行 SQL、进程序列 UID | 31,710 / 36,736 / 36,650 / 36,848 / 36,888 | 36,736 |
+CI：`47611755540`。
 
-UID 优化后 Profile 的 `Syscall6` CPU 样本占比降至 5.27%，此前约为 25%。
+- Recorder 端到端：31,710 / 36,736 / 36,650 / 36,848 / 36,888 events/s。
+- 中位数：36,736 events/s。
+- SQLite 100 条批量事务中位数：37,937 events/s。
+- UID 微基准约 36 ns/op。
 
-**性能结论：** 最新 Intel Runner 五次均超过 10,000 events/s；尚未取得 UID 优化后同一 AMD Runner 型号的复测结果，因此不宣称该指标已跨硬件稳定达标。后续需要定义参考硬件和现场基准。不得降低 SQLite 同步级别、事务原子性或持久性来换取吞吐。
+**性能结论：** 多行 SQL 和进程序列 UID 优化后，EPYC 7763 与 Intel Xeon 6975P 两种 CPU 型号的五次 CI 样本均超过 10,000 events/s。EPYC 7763 同型号旧基线为 7,418 events/s，新结果为 22,372 events/s，约 3 倍。由于 Runner 不是同一物理实例，该倍数不作为严格同机 A/B 结论。现场硬件仍需复测。
+
+UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 5.96%，此前约为 25%。没有通过降低 SQLite 同步级别、事务原子性或持久性来提高吞吐。
 
 ## 4. 五平台构建与安装包验收
 
@@ -146,7 +149,7 @@ UID 优化后 Profile 的 `Syscall6` CPU 样本占比降至 5.27%，此前约为
 - 失败批次跨卷核对与幂等恢复：通过。
 - 多行 SQL 批量写入：通过。
 - UID 并发唯一性与性能优化：通过。
-- 最新 Intel Runner 的 10,000 events/s 基准：通过；跨 Runner 稳定性：待验证。
+- EPYC 7763 与 Intel Xeon 6975P 两种 Runner 的 10,000 events/s 基准：通过；现场硬件验证：待完成。
 - Windows/macOS GUI 实机验收：待完成。
 - 真实串口 loopback：待完成。
 - 小时级多卷现场压力：待完成。
