@@ -3,7 +3,7 @@
 - 记录日期：2026-12-06
 - 仓库：xiaolengWangWang/serial-tool
 - 分支：`feature/sqlite-unified-v1.6.0-implementation`
-- 当前验收提交：`c550857a62651abb3d2170a4cc7ab1eccfb67006`
+- 已完成自动化验收的代码提交：`c550857a62651abb3d2170a4cc7ab1eccfb67006`（之后提交仅同步验收文档）
 - Draft PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)
 - SQLite CI：[47603775159 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775159)
 - 五平台构建：[47603775142 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775142)
