@@ -225,7 +225,9 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		ctx = context.Background()
 	}
 
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return result, fmt.Errorf("等待失败批次恢复锁超时：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 
 	// Pause new EngineStore events while recovery reconciles the full chain.

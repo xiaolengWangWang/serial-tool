@@ -366,7 +366,9 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 
 	// Keep the volume chain stable during inspection, but only hold EngineStore.mu
 	// long enough to copy the state snapshot. Packet writes continue through the WAL.
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return result, fmt.Errorf("等待诊断导出锁超时：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 	snapshot, active, paths, err := s.diagnosticVolumeList(ctx)
 	if err != nil {

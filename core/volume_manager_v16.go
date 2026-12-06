@@ -351,11 +351,13 @@ func (s *EngineStore) rotationLoop() {
 				}
 			}
 			if !time.Now().Before(archiveRetryAt) {
-				s.rotationMu.Lock()
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				err := archivePendingSealedVolumes(ctx, s.dir)
+				err := s.rotationMu.LockContext(ctx)
+				if err == nil {
+					err = archivePendingSealedVolumes(ctx, s.dir)
+					s.rotationMu.Unlock()
+				}
 				cancel()
-				s.rotationMu.Unlock()
 				s.mu.Lock()
 				if err != nil {
 					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", err)
@@ -377,7 +379,9 @@ func (s *EngineStore) rotateIfNeeded(ctx context.Context, force bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.rotationMu.Unlock()
 	// Compression runs outside the mutation lock. Already queued events stay
 	// with the recorder and follow the active volume at the batch boundary.
