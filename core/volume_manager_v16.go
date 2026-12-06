@@ -345,9 +345,11 @@ func (s *EngineStore) rotationLoop() {
 
 			// Retry sealed-volume archives independently from the active-volume size threshold.
 			if !archiveRetryAt.IsZero() && !time.Now().Before(archiveRetryAt) {
+				s.rotationMu.Lock()
 				archiveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				archiveErr := archivePendingSealedVolumes(archiveCtx, s.dir)
 				cancel()
+				s.rotationMu.Unlock()
 				s.mu.Lock()
 				if archiveErr != nil {
 					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", archiveErr)

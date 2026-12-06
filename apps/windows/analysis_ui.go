@@ -67,7 +67,7 @@ func (a *application) openAnalysisCenter() {
 			}
 			snapshot := analysisSelection(raw, indices)
 			w.work(func(context.Context) (string, error) { return analysisPacketReport(snapshot) })
-		}}, PushButton{Text: "分析数据库…", OnClicked: a.openDatabaseAnalysis}}},
+		}}, PushButton{Text: "分析数据库…", OnClicked: a.openDatabaseAnalysis}, PushButton{Text: "导出诊断包…", OnClicked: w.exportDiagnostics}}},
 	}
 	w.open("分析中心", controls)
 }
@@ -105,7 +105,7 @@ func (a *application) openDatabaseAnalysis() {
 		}()
 	}
 	controls := []Widget{
-		Composite{Layout: HBox{Alignment: AlignHNearVCenter}, Children: []Widget{Label{Text: "选择采集数据库（Ctrl / Shift 多选）"}, PushButton{Text: "刷新列表", OnClicked: refresh}, PushButton{Text: "数据目录", OnClicked: a.openDataDir}}},
+		Composite{Layout: HBox{Alignment: AlignHNearVCenter}, Children: []Widget{Label{Text: "选择采集数据库（Ctrl / Shift 多选）"}, PushButton{Text: "刷新列表", OnClicked: refresh}, PushButton{Text: "数据目录", OnClicked: a.openDataDir}, PushButton{Text: "导出诊断包…", OnClicked: w.exportDiagnostics}}},
 		ListBox{AssignTo: &list, Model: names, MultiSelection: true, MinSize: Size{Height: 90}, MaxSize: Size{Height: 120}},
 		Composite{Layout: Grid{Alignment: AlignHNearVCenter, Columns: 4}, Children: []Widget{
 			Label{Text: "开始 (RFC3339)"}, LineEdit{AssignTo: &from, Text: time.Now().Add(-24 * time.Hour).Format(time.RFC3339)}, Label{Text: "结束 (RFC3339)"}, LineEdit{AssignTo: &to, Text: time.Now().Format(time.RFC3339)},
@@ -220,6 +220,49 @@ func (w *analysisWindow) work(job func(context.Context) (string, error)) {
 			} else {
 				w.chat.status.SetText("本地分析完成 · 未上传数据；启用 AI 后可针对报告提问")
 			}
+		})
+	}()
+}
+
+
+func (w *analysisWindow) exportDiagnostics() {
+	if w.busy || w.chat == nil || w.chat.busy {
+		return
+	}
+	fd := walk.FileDialog{
+		Title: "导出 CommBox 诊断包",
+		Filter: "ZIP 诊断包 (*.zip)|*.zip",
+		FilePath: "CommBox-Diagnostic-" + time.Now().Format("20060102-150405") + ".zip",
+	}
+	ok, err := fd.ShowSave(w.dlg)
+	if err != nil {
+		w.fail(err)
+		return
+	}
+	if !ok {
+		return
+	}
+	w.busy = true
+	w.run.SetEnabled(false)
+	w.chat.status.SetText("正在生成诊断包…")
+	go func() {
+		result, exportErr := w.app.engine.ExportDiagnosticBundle(context.Background(), fd.FilePath)
+		w.app.mw.Synchronize(func() {
+			if w.dlg.IsDisposed() {
+				return
+			}
+			w.busy = false
+			w.run.SetEnabled(true)
+			if exportErr != nil {
+				w.chat.status.SetText("诊断包生成失败")
+				w.fail(exportErr)
+				return
+			}
+			status := fmt.Sprintf("诊断包已导出：%s（%.1f MiB）", result.Path, float64(result.SizeBytes)/(1024*1024))
+			if len(result.Warnings) > 0 {
+				status += fmt.Sprintf("；发现 %d 项诊断警告", len(result.Warnings))
+			}
+			w.chat.status.SetText(status)
 		})
 	}()
 }

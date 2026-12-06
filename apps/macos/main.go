@@ -195,6 +195,21 @@ func GoDatabaseInfo() *C.char {
 	return C.CString(engine.DataDir())
 }
 
+//export GoExportDiagnosticBundle
+func GoExportDiagnosticBundle(destination *C.char) *C.char {
+	if engine == nil {
+		data, _ := json.Marshal(map[string]string{"error":"数据库引擎尚未初始化"})
+		return C.CString(string(data))
+	}
+	result, err := engine.ExportDiagnosticBundle(context.Background(), C.GoString(destination))
+	if err != nil {
+		data, _ := json.Marshal(map[string]string{"error":err.Error()})
+		return C.CString(string(data))
+	}
+	data, _ := json.Marshal(result)
+	return C.CString(string(data))
+}
+
 //export GoListAnalysisDatabases
 func GoListAnalysisDatabases() *C.char {
 	result := struct {

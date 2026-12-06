@@ -868,7 +868,8 @@ static NSString *humanBytes(long long n) {
     [_aiSendButton.widthAnchor constraintEqualToConstant:56].active = YES;
     [analysisView addSubview:aiInput];
     NSButton *databaseButton = [NSButton buttonWithTitle:@"分析数据库…" target:self action:@selector(openDatabaseAnalysis:)];
-    NSStackView *analysisHeader = [NSStackView stackViewWithViews:@[localTitle, _analysisScope, _analysisStats, localButton, databaseButton, aiSep, aiTitle, _analysisAIStatus, aiButton, aiTools]];
+    NSButton *diagnosticButton = [NSButton buttonWithTitle:@"导出诊断包…" target:self action:@selector(exportDiagnosticBundle:)];
+    NSStackView *analysisHeader = [NSStackView stackViewWithViews:@[localTitle, _analysisScope, _analysisStats, localButton, databaseButton, diagnosticButton, aiSep, aiTitle, _analysisAIStatus, aiButton, aiTools]];
     analysisHeader.orientation = NSUserInterfaceLayoutOrientationVertical;
     analysisHeader.alignment = NSLayoutAttributeLeading;
     analysisHeader.spacing = 10;
@@ -1448,6 +1449,7 @@ static NSString *humanBytes(long long n) {
     char *raw = GoListAnalysisDatabases();
     NSString *json = [NSString stringWithUTF8String:raw ?: ""]; free(raw);
     NSDictionary *result = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (![result isKindOfClass:[NSDictionary class]]) result = @{@"error": @"诊断包返回结果无效"};
     if (!result || [result[@"error"] length]) { [self alert:result[@"error"] ?: @"无法读取数据库列表"]; return; }
     NSArray *files = result[@"files"];
     if (!files.count) { [self alert:@"尚无通信数据库。请先建立连接并收发数据。"] ; return; }
@@ -1481,6 +1483,43 @@ static NSString *humanBytes(long long n) {
                 [_lastDatabaseReport release];
                 _lastDatabaseReport = [text retain];
                 [text release];
+            });
+        });
+    }];
+}
+
+- (void)exportDiagnosticBundle:(id)sender {
+    if (_databaseBusy) { [self alert:@"数据库分析或诊断包导出正在进行，请稍候。"]; return; }
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    NSDateFormatter *formatter = [[[NSDateFormatter alloc] init] autorelease];
+    formatter.dateFormat = @"yyyyMMdd-HHmmss";
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"CommBox-Diagnostic-%@.zip", [formatter stringFromDate:[NSDate date]]];
+    panel.allowedFileTypes = @[@"zip"];
+    [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSString *path = [panel.URL.path copy];
+        _databaseBusy = YES;
+        [self showAnalysisText:@"正在生成 SQLite v1.6 诊断包……\n默认不包含原始报文、设备地址、用户设置或凭据。"];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            char *raw = GoExportDiagnosticBundle((char *)path.UTF8String);
+            NSString *json = [[NSString alloc] initWithUTF8String:raw ?: "{\"error\":\"诊断包导出失败\"}"];
+            free(raw);
+            NSDictionary *result = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (![result isKindOfClass:[NSDictionary class]]) result = @{@"error": @"诊断包返回结果无效"};
+            [json release];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                _databaseBusy = NO;
+                NSString *error = result[@"error"];
+                if (error.length) {
+                    [self alert:[@"诊断包导出失败：" stringByAppendingString:error]];
+                    [self showAnalysisText:@"诊断包导出失败。"];
+                } else {
+                    unsigned long long size = [result[@"size_bytes"] unsignedLongLongValue];
+                    NSArray *warnings = result[@"warnings"] ?: @[];
+                    NSString *message = [NSString stringWithFormat:@"诊断包已导出\n路径：%@\n大小：%.2f MiB\n分卷：%@ 个\n失败批次：%@ 个\n警告：%@ 项\n\n诊断包不包含原始通信载荷、设备目标地址或凭据。", path, (double)size / (1024.0 * 1024.0), result[@"volume_count"] ?: @0, result[@"failed_batch_count"] ?: @0, @(warnings.count)];
+                    [self showAnalysisText:message];
+                }
+                [path release];
             });
         });
     }];

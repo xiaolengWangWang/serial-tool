@@ -1,0 +1,131 @@
+package core
+
+import (
+	"archive/zip"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func readDiagnosticEntry(t *testing.T, archive *zip.ReadCloser, name string) string {
+	t.Helper()
+	for _, file := range archive.File {
+		if file.Name != name { continue }
+		reader, err := file.Open()
+		if err != nil { t.Fatal(err) }
+		content, err := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if err != nil { t.Fatal(err) }
+		if closeErr != nil { t.Fatal(closeErr) }
+		return string(content)
+	}
+	t.Fatalf("diagnostic entry %q not found", name)
+	return ""
+}
+
+func TestExportDiagnosticBundleIsMetadataOnly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil { t.Fatal(err) }
+	defer store.Close()
+
+	store.SetCaptureKey("diagnostic-session")
+	if err := store.StartSession(string(ModeTCPClient), "192.0.2.10:502", "password=diagnostic-secret"); err != nil { t.Fatal(err) }
+	if err := store.Record(Packet{
+		ID: "diagnostic-packet", SessionKey: "diagnostic-session",
+		Direction: "TX", Transport: "TCP", Source: "发送",
+		Data: []byte("RAW-PACKET-SECRET-DO-NOT-EXPORT"),
+	}); err != nil { t.Fatal(err) }
+	waitEngineStoreRecorderIdle(t, store)
+
+	destination := filepath.Join(t.TempDir(), "commbox-diagnostic.zip")
+	result, err := store.ExportDiagnosticBundle(context.Background(), destination)
+	if err != nil { t.Fatal(err) }
+	if result.Path != destination || result.SizeBytes <= 0 || result.VolumeCount != 1 {
+		t.Fatalf("diagnostic result = %+v", result)
+	}
+	archive, err := zip.OpenReader(destination)
+	if err != nil { t.Fatal(err) }
+	defer archive.Close()
+
+	manifestText := readDiagnosticEntry(t, archive, "manifest.json")
+	var report DiagnosticReport
+	if err := json.Unmarshal([]byte(manifestText), &report); err != nil { t.Fatal(err) }
+	if !report.VolumeChainValid || report.VolumeCount != 1 || report.SchemaVersion != UnifiedSchemaVersion {
+		t.Fatalf("diagnostic manifest = %+v", report)
+	}
+	if report.RawPayloadsIncluded { t.Fatal("diagnostic package must not include raw payloads") }
+	if len(report.Volumes) != 1 || !report.Volumes[0].IntegrityOK || report.Volumes[0].ForeignKeyViolations != 0 {
+		t.Fatalf("volume integrity report = %+v", report.Volumes)
+	}
+	chainText := readDiagnosticEntry(t, archive, "volume-chain.json")
+	if !strings.Contains(chainText, report.ActiveVolumeID) { t.Fatal("volume chain report omitted active volume ID") }
+	_ = readDiagnosticEntry(t, archive, "README.txt")
+	_ = readDiagnosticEntry(t, archive, "integrity/commbox-volume-v2-000001.sqlite3.json")
+
+	for _, file := range archive.File {
+		if strings.HasSuffix(file.Name, ".sqlite3") || strings.HasSuffix(file.Name, ".gz") {
+			t.Fatalf("raw database/archive unexpectedly included: %s", file.Name)
+		}
+		reader, err := file.Open()
+		if err != nil { t.Fatal(err) }
+		content, err := io.ReadAll(reader)
+		_ = reader.Close()
+		if err != nil { t.Fatal(err) }
+		text := string(content)
+		if strings.Contains(text, "RAW-PACKET-SECRET-DO-NOT-EXPORT") ||
+			strings.Contains(text, "diagnostic-secret") ||
+			strings.Contains(text, "192.0.2.10:502") {
+			t.Fatalf("diagnostic package contains sensitive session data in %s", file.Name)
+		}
+	}
+}
+
+func TestExportDiagnosticBundleSummarizesFailedBatchWithoutPayload(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil { t.Fatal(err) }
+	defer store.Close()
+	event := UnifiedEvent{
+		EventUID: "failed-event-1", SessionUID: "failed-session-1", Protocol: "tcp",
+		Target: "198.51.100.7:502", Direction: "TX", EventType: "FRAME", Status: "SUCCESS",
+		CreatedAt: 1796472000100, StartedAt: 1796472000000,
+		Payload: []byte("FAILED-BATCH-RAW-SECRET"),
+	}
+	path, err := writeFailedBatchSidecar(dir, store.db, []UnifiedEvent{event})
+	if err != nil { t.Fatal(err) }
+	if path == "" { t.Fatal("failed-batch sidecar path is empty") }
+
+	destination := filepath.Join(t.TempDir(), "failed-batch-diagnostic.zip")
+	result, err := store.ExportDiagnosticBundle(context.Background(), destination)
+	if err != nil { t.Fatal(err) }
+	if result.FailedBatchCount != 1 { t.Fatalf("failed batch count=%d, want 1", result.FailedBatchCount) }
+	archive, err := zip.OpenReader(destination)
+	if err != nil { t.Fatal(err) }
+	defer archive.Close()
+	index := readDiagnosticEntry(t, archive, "failed-batches/index.json")
+	if !strings.Contains(index, `"event_count": 1`) || !strings.Contains(index, `"payload_bytes": 23`) {
+		t.Fatalf("failed batch summary missing counts: %s", index)
+	}
+	if strings.Contains(index, "FAILED-BATCH-RAW-SECRET") || strings.Contains(index, "198.51.100.7:502") {
+		t.Fatal("failed batch summary leaked raw payload or target")
+	}
+}
+
+func TestExportDiagnosticBundleRefusesOverwrite(t *testing.T) {
+	store, err := OpenEngineStore(t.TempDir())
+	if err != nil { t.Fatal(err) }
+	defer store.Close()
+	destination := filepath.Join(t.TempDir(), "existing.zip")
+	if err := os.WriteFile(destination, []byte("keep"), 0o600); err != nil { t.Fatal(err) }
+	if _, err := store.ExportDiagnosticBundle(context.Background(), destination); err == nil {
+		t.Fatal("diagnostic export overwrote an existing file")
+	}
+	data, err := os.ReadFile(destination)
+	if err != nil { t.Fatal(err) }
+	if string(data) != "keep" { t.Fatal("existing diagnostic destination was modified") }
+}
