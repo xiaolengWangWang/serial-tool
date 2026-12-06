@@ -105,6 +105,7 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 	}
 	return rels, nil
 }
+
 // installZip 把 zip 里的文件装进 dir。Windows 不能覆盖正在运行的 exe,但可以改名:
 // 旧文件改名为 *.old,新文件放到原位置,任何一步失败都把已改名的文件改回来。
 // 用户数据在 %APPDATA%\CommBox,不在程序目录,不受影响。
