@@ -55,7 +55,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
-          # 完整 7z 与只含主程序的 GUI.zip / GUI.7z,逐文件核对 SHA256
+          # 生成只含主程序的 GUI ZIP，并逐文件核对 SHA256
           ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
