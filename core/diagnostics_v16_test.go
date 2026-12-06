@@ -126,7 +126,9 @@ func TestExportDiagnosticBundleRedactsLocalDataDirectoryFromErrors(t *testing.T)
 	}
 	defer store.Close()
 
+	store.mu.Lock()
 	store.lastRotationError = fmt.Errorf("archive failed for %s: permission denied", dir)
+	store.mu.Unlock()
 	// A directory with a sidecar filename causes ReadFile to return an OS error
 	// that normally embeds the absolute path.
 	badSidecar := filepath.Join(dir, "commbox-failed-batch-path-leak.json")

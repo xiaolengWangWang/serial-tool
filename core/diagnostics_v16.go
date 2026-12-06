@@ -242,7 +242,7 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 
 func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []string) {
 	paths, err := filepath.Glob(filepath.Join(dir, "commbox-failed-batch-*.json"))
-	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%v", err)} }
+	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]FailedBatchDiagnostic, 0, len(paths))
 	warnings := make([]string, 0)
@@ -284,7 +284,7 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 
 func collectArchiveManifests(dir string) ([]ArchiveManifest, []string) {
 	paths, err := filepath.Glob(filepath.Join(dir, "archives", "*.manifest.json"))
-	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%v", err)} }
+	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]ArchiveManifest, 0, len(paths))
 	warnings := make([]string, 0)
