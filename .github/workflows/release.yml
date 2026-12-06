@@ -11,6 +11,7 @@ on:
         options:
           - windows
           - windows-android
+          - desktop
           - all
         default: windows
       publish:
@@ -27,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'push' || inputs.scope == 'all') && '[{"runner":"windows-2025","platform":"windows-amd64"},{"runner":"macos-15","platform":"darwin-arm64"},{"runner":"macos-15-intel","platform":"darwin-amd64"},{"runner":"ubuntu-24.04","platform":"linux-amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-arm64"}]' || '[{"runner":"windows-2025","platform":"windows-amd64"}]') }}
+        include: ${{ fromJSON((github.event_name == 'push' || inputs.scope == 'desktop' || inputs.scope == 'all') && '[{"runner":"windows-2025","platform":"windows-amd64"},{"runner":"macos-15","platform":"darwin-arm64"},{"runner":"macos-15-intel","platform":"darwin-amd64"},{"runner":"ubuntu-24.04","platform":"linux-amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-arm64"}]' || '[{"runner":"windows-2025","platform":"windows-amd64"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -183,7 +184,7 @@ jobs:
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'windows' || needs.android.result == 'success') }}
+    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'windows' || inputs.scope == 'desktop' || needs.android.result == 'success') }}
     needs: [build, race, android]
     runs-on: ubuntu-24.04
     permissions:
@@ -210,7 +211,7 @@ jobs:
           for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
-          if [[ "$RELEASE_SCOPE" == all ]]; then
+          if [[ "$RELEASE_SCOPE" == all || "$RELEASE_SCOPE" == desktop ]]; then
             for asset in "CommBox-$version-macOS-AppleSilicon.dmg" "CommBox-$version-macOS-Intel.dmg" commbox-linux-amd64 commbox-linux-arm64 "CommBox-$version-Linux-amd64.tar.gz" "CommBox-$version-Linux-arm64.tar.gz"; do
               test -s "build/release/$asset"
             done

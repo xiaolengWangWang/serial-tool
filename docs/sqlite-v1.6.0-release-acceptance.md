@@ -229,3 +229,7 @@ Run 47614483486 已完成五平台构建，产物下载后逐项检查：
 ### 正式版本号阻断项
 
 当前源码常量为 `1.0.1`，但 Git Tag `v1.0.1` 已存在，GitHub Release 也已于 2026-12-05 发布（Windows x64 维护更新）。不能复用既有 Tag / Release。SQLite v1.6.0 正式发版前，必须确认下一个版本号，并同步更新 `core/modes.go`、Windows versioninfo、macOS Info.plist、新版本发布说明和 CI 校验。既有 `docs/releases/release-v1.0.1.md` 是已发布版本的历史说明，不应改写成 SQLite v1.6.0 发布说明。
+
+### CommBox v1.1.0 发布范围
+
+产品版本定为 CommBox v1.1.0，SQLite 存储改造继续使用 v1.6.0 名称。本版以 Windows、macOS 和 Linux 的桌面 GUI 及 CLI 验收为准。按已批准的验收口径，实物串口、小时级现场压力和独立审查列入发布说明，后续补验。发布前校验与发布提交一致的五平台构建产物，并确认新标签未被使用。
