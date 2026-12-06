@@ -544,6 +544,7 @@ type failedBatchSidecar struct {
 	VolumeID string `json:"volume_id"`
 	CreatedAt int64 `json:"created_at"`
 	Events []UnifiedEvent `json:"events"`
+	SHA256 string `json:"sha256"`
 }
 
 func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
@@ -666,7 +667,7 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 	meta, err := db.VolumeMetadata(ctx)
 	if err != nil { return "", err }
 	sidecar := failedBatchSidecar{
-		FormatVersion: 1, StoreUID: meta.StoreUID, VolumeID: meta.VolumeID,
+		FormatVersion: 2, StoreUID: meta.StoreUID, VolumeID: meta.VolumeID,
 		CreatedAt: createdAt, Events: events,
 	}
 	name := fmt.Sprintf("commbox-failed-batch-%d.json", sidecar.CreatedAt)
@@ -678,7 +679,8 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	limited := &sidecarLimitWriter{ctx: ctx, writer: f, remaining: limit, limit: limit}
+	checksum := sha256.New()
+	limited := &sidecarLimitWriter{ctx: ctx, writer: io.MultiWriter(f, checksum), remaining: limit, limit: limit}
 	// Write the envelope and each event separately. json.Encoder.Encode(sidecar)
 	// marshals the entire event slice into one large temporary buffer before
 	// writing; per-event encoding bounds peak memory while preserving the exact
@@ -725,7 +727,21 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 			return "", err
 		}
 	}
-	if _, err := limited.Write([]byte(`]}`)); err != nil {
+	if _, err := limited.Write([]byte("]")); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		cleanup()
+		return "", err
+	}
+	if _, err := checksum.Write([]byte("}")); err != nil {
+		cleanup()
+		return "", err
+	}
+	sidecar.SHA256 = hex.EncodeToString(checksum.Sum(nil))
+	limited.writer = f
+	if err := limited.Write([]byte(",\"sha256\":\"" + sidecar.SHA256 + "\"}")); err != nil {
 		cleanup()
 		return "", err
 	}

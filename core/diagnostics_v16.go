@@ -266,6 +266,18 @@ func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBat
 			warnings = append(warnings, item.Filename+": sidecar 格式无效")
 			continue
 		}
+		if sidecar.FormatVersion != 2 {
+			item.Error = fmt.Sprintf("不支持的 sidecar 版本：%d", sidecar.FormatVersion)
+			out = append(out, item)
+			warnings = append(warnings, item.Filename+": sidecar 版本无效")
+			continue
+		}
+		if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+			item.Error = err.Error()
+			out = append(out, item)
+			warnings = append(warnings, item.Filename+": SHA-256 校验失败")
+			continue
+		}
 		item.StoreUID, item.VolumeID, item.CreatedAt = sidecar.StoreUID, sidecar.VolumeID, sidecar.CreatedAt
 		item.EventCount = len(sidecar.Events)
 		for _, event := range sidecar.Events {

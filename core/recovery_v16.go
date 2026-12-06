@@ -3,7 +3,9 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +64,32 @@ func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
 	return path, nil
 }
 
+func verifyFailedBatchSidecarChecksum(data []byte, expected string) error {
+	if !isSHA256Hex(expected) {
+		return errors.New("失败批次 sidecar 缺少有效 SHA-256")
+	}
+	marker := []byte(",\"sha256\":\"")
+	index := bytes.LastIndex(data, marker)
+	if index < 0 {
+		return errors.New("失败批次 sidecar 缺少嵌入式 SHA-256")
+	}
+	valueStart := index + len(marker)
+	if len(data) != valueStart+sha256.Size*2+2 || string(data[valueStart+sha256.Size*2:]) != "\"}" {
+		return errors.New("失败批次 sidecar SHA-256 尾部格式无效")
+	}
+	if string(data[valueStart:valueStart+sha256.Size*2]) != expected {
+		return errors.New("失败批次 sidecar 内嵌 SHA-256 与 JSON 字段不一致")
+	}
+	base := make([]byte, index+1)
+	copy(base, data[:index])
+	base[index] = '}'
+	digest := sha256.Sum256(base)
+	if hex.EncodeToString(digest[:]) != expected {
+		return errors.New("失败批次 sidecar SHA-256 校验失败")
+	}
+	return nil
+}
+
 func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
 	return readFailedBatchSidecarContext(context.Background(), path)
 }
@@ -84,8 +112,11 @@ func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatc
 	if err := ctx.Err(); err != nil {
 		return sidecar, err
 	}
-	if sidecar.FormatVersion != 1 {
+	if sidecar.FormatVersion != 2 {
 		return sidecar, fmt.Errorf("不支持的失败批次 sidecar 版本：%d", sidecar.FormatVersion)
+	}
+	if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+		return sidecar, err
 	}
 	if strings.TrimSpace(sidecar.StoreUID) == "" || strings.TrimSpace(sidecar.VolumeID) == "" || sidecar.CreatedAt <= 0 {
 		return sidecar, errors.New("失败批次 sidecar 缺少存储身份或创建时间")
