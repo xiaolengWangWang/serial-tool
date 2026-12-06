@@ -115,15 +115,34 @@ func archiveSealedVolume(ctx context.Context, dir, source string) error {
 		return err
 	}
 	defer lock.Close()
-	archiveDir:=filepath.Join(dir,"archives")
-	archivePath:=filepath.Join(archiveDir,filepath.Base(source)+".gz")
-	if _, err := os.Stat(archivePath + ".manifest.json"); err == nil {
-		_, err := os.Stat(archivePath)
-		return err
-	} else if !os.IsNotExist(err) {
+	archiveDir := filepath.Join(dir, "archives")
+	archivePath := filepath.Join(archiveDir, filepath.Base(source)+".gz")
+	manifestPath := archivePath + ".manifest.json"
+	manifestInfo, manifestErr := os.Lstat(manifestPath)
+	archiveInfo, archiveErr := os.Lstat(archivePath)
+	if manifestErr == nil {
+		if !manifestInfo.Mode().IsRegular() {
+			return errors.New("归档清单必须是普通文件")
+		}
+		if archiveErr != nil {
+			return fmt.Errorf("归档清单存在但 gzip 文件不可用：%w", archiveErr)
+		}
+		if !archiveInfo.Mode().IsRegular() {
+			return errors.New("gzip 归档必须是普通文件")
+		}
+		_, err := verifySQLiteArchivePair(ctx, source, archivePath)
 		return err
 	}
-	_, err = archiveSQLiteVolume(ctx, source, archivePath, true)
+	if !os.IsNotExist(manifestErr) {
+		return manifestErr
+	}
+	if archiveErr == nil && !archiveInfo.Mode().IsRegular() {
+		return errors.New("gzip 归档必须是普通文件")
+	}
+	if archiveErr != nil && !os.IsNotExist(archiveErr) {
+		return archiveErr
+	}
+	_, err = archiveSQLiteVolume(ctx, source, archivePath, archiveErr == nil)
 	return err
 }
 
