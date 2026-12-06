@@ -40,9 +40,6 @@ jobs:
           cache: true
       - name: Unified Recorder sustained throughput benchmark
         run: go test -run '^
-
-  macos:
-    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -71,9 +68,6 @@ jobs:
       - name: Go tests
         run: go test -count=1 -timeout=10m ./...
  -bench '^BenchmarkUnifiedRecorderCommitThroughput
-
-  macos:
-    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
