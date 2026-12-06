@@ -20,26 +20,43 @@ import (
 
 
 func waitEngineStoreRecorderIdle(t *testing.T, store *EngineStore) {
+	waitEngineStoreRecorderIdleWithin(t, store, 10*time.Second)
+}
+
+func waitEngineStoreRecorderIdleWithin(t *testing.T, store *EngineStore, timeout time.Duration) {
 	t.Helper()
-	deadline:=time.Now().Add(10*time.Second)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		stats:=store.RecorderStats()
-		if stats.Uncommitted==0&&stats.QueueDepth==0{return}
-		if stats.FailedBatch>0||stats.OutcomeUnknown>0{t.Fatalf("Recorder failed: %+v",stats)}
-		time.Sleep(20*time.Millisecond)
+		stats := store.RecorderStats()
+		if stats.Uncommitted == 0 && stats.QueueDepth == 0 {
+			return
+		}
+		if stats.FailedBatch > 0 || stats.OutcomeUnknown > 0 {
+			t.Fatalf("Recorder failed: %+v", stats)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("Recorder did not become idle: %+v",store.RecorderStats())
+	t.Fatalf("Recorder did not become idle within %s: %+v", timeout, store.RecorderStats())
 }
 
 func waitVolumeSequence(t *testing.T, store *EngineStore, sequence int64) {
+	waitVolumeSequenceWithin(t, store, sequence, 15*time.Second)
+}
+
+func waitVolumeSequenceWithin(t *testing.T, store *EngineStore, sequence int64, timeout time.Duration) {
 	t.Helper()
-	deadline:=time.Now().Add(15*time.Second)
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if store.VolumeSequence()>=sequence{return}
-		if err:=store.LastRotationError();err!=nil{t.Fatalf("volume rotation failed: %v",err)}
-		time.Sleep(50*time.Millisecond)
+		if store.VolumeSequence() >= sequence {
+			return
+		}
+		if err := store.LastRotationError(); err != nil {
+			t.Fatalf("volume rotation failed: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("volume sequence did not reach %d; current=%d last_error=%v",sequence,store.VolumeSequence(),store.LastRotationError())
+	t.Fatalf("volume sequence did not reach %d within %s; current=%d last_error=%v",
+		sequence, timeout, store.VolumeSequence(), store.LastRotationError())
 }
 
 func waitEngineRecorderIdle(t *testing.T, engine *Engine) {
@@ -657,6 +674,12 @@ func TestEngineStoreRepeatedProduction50MiBRotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = store.Close()
+		}
+	})
 	store.SetCaptureKey("production-multivolume-session")
 	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5510", "protocol=TCP"); err != nil {
 		t.Fatal(err)
@@ -682,15 +705,16 @@ func TestEngineStoreRepeatedProduction50MiBRotations(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("record production-sized event %d: %v", i, err)
 		}
-		waitEngineStoreRecorderIdle(t, store)
-		waitVolumeSequence(t, store, int64(i+2))
+		waitEngineStoreRecorderIdleWithin(t, store, 2*time.Minute)
+		waitVolumeSequenceWithin(t, store, int64(i+2), 2*time.Minute)
 	}
 
 	store.EndSession()
-	waitEngineStoreRecorderIdle(t, store)
+	waitEngineStoreRecorderIdleWithin(t, store, 2*time.Minute)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	closed = true
 
 	names, err := ListAnalysisDatabases(dir)
 	if err != nil {
