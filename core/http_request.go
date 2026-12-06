@@ -291,17 +291,20 @@ func (e *Engine) DoHTTPRequest(ctx context.Context, spec HTTPRequestSpec) (HTTPR
 
 	// Capture the exact executable request, including the resolved headers and body.
 	var requestCapture bytes.Buffer
-	fmt.Fprintf(&requestCapture, "%s %s\\n", req.Method, req.URL.String())
+	fmt.Fprintf(&requestCapture, "%s %s\n", req.Method, req.URL.String())
 	_ = req.Header.Write(&requestCapture)
 	if len(body) > 0 {
-		requestCapture.WriteString("\\n")
+		requestCapture.WriteString("\n")
 		requestCapture.Write(body)
 	}
 	requestBytes := requestCapture.Bytes()
-	if len(requestBytes) > 4<<20 {
+	requestTruncated := len(requestBytes) > 4<<20
+	if requestTruncated {
 		requestBytes = requestBytes[:4<<20]
 	}
-	requestPacket := e.newPacket("TX", "HTTP", "", req.URL.String(), "HTTP_REQUEST", "http", requestBytes)
+	requestSource := "HTTP_REQUEST"
+	if requestTruncated { requestSource += " (capture truncated)" }
+	requestPacket := e.newPacket("TX", "HTTP", "", req.URL.String(), requestSource, "http", requestBytes)
 	requestPacket.EventType = "HTTP_REQUEST"
 	requestPacket.RequestID = requestID
 	e.storeSentPacket(requestPacket)
@@ -331,9 +334,9 @@ func (e *Engine) DoHTTPRequest(ctx context.Context, spec HTTPRequestSpec) (HTTPR
 	}
 	duration := time.Since(start)
 	var responseCapture bytes.Buffer
-	fmt.Fprintf(&responseCapture, "%s %s\\n", resp.Proto, resp.Status)
+	fmt.Fprintf(&responseCapture, "%s %s\n", resp.Proto, resp.Status)
 	_ = resp.Header.Write(&responseCapture)
-	responseCapture.WriteString("\\n")
+	responseCapture.WriteString("\n")
 	responseCapture.Write(raw)
 	responseBytes := responseCapture.Bytes()
 	captureTruncated := truncated
