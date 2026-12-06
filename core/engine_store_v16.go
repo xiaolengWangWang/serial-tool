@@ -431,14 +431,18 @@ var errFailedBatchSidecarTooLarge = errors.New("失败批次 sidecar 超过大�
 type sidecarLimitWriter struct {
 	writer io.Writer
 	remaining int64
+	limit int64
 }
 
 func (w *sidecarLimitWriter) Write(p []byte) (int, error) {
 	if int64(len(p)) > w.remaining {
-		return 0, fmt.Errorf("%w：上限 %d bytes", errFailedBatchSidecarTooLarge, maxFailedBatchRecoveryBytes)
+		return 0, fmt.Errorf("%w：上限 %d bytes", errFailedBatchSidecarTooLarge, w.limit)
 	}
 	n, err := w.writer.Write(p)
 	w.remaining -= int64(n)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
 	return n, err
 }
 
@@ -467,7 +471,7 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	encoder := json.NewEncoder(&sidecarLimitWriter{writer: f, remaining: limit})
+	encoder := json.NewEncoder(&sidecarLimitWriter{writer: f, remaining: limit, limit: limit})
 	if err := encoder.Encode(sidecar); err != nil {
 		cleanup()
 		return "", err
@@ -549,6 +553,14 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 		return fmt.Errorf("关闭 SQLite Recorder 超时；数据库连接和 Lease 保持打开，可重试关闭：%w", ctx.Err())
 	}
 
+	// Wait until every in-flight direct DB operation has released the
+	// directory mutation lock before inspecting the active volume or closing it.
+	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
+	if err != nil {
+		return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite 前获取存储锁失败；数据库连接和 Lease 保持打开：%w", err))
+	}
+	defer lock.Close()
+
 	db := s.db
 	if recorderErr != nil && s.failedBatchSidecarPath == "" {
 		events := s.recorder.FailedEvents()
@@ -576,15 +588,7 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 		}
 	}
 
-	// Acquire the directory mutation lock before closing SQLite. This prevents
-	// another process from opening or rotating the store while this instance
-	// still owns the active DB and lease.
-	lock, err := lockStoreFile(ctx, s.dir, storeMutationLock)
-	if err != nil {
-		return errors.Join(recorderErr, fmt.Errorf("关闭 SQLite 前获取存储锁失败；数据库连接和 Lease 保持打开：%w", err))
-	}
-	defer lock.Close()
-
+	// The directory mutation lock remains held through DB close and lease cleanup.
 	if db == nil {
 		return errors.Join(recorderErr, errors.New("SQLite EngineStore 数据库连接为空，Lease 保持打开"))
 	}
