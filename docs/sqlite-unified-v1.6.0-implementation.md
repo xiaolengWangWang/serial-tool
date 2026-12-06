@@ -118,7 +118,7 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 
 | 阶段 | 工作项 | 状态 |
 | --- | --- | --- |
-| 1 | 纯 Go SQLite 驱动 `modernc.org/sqlite v1.60.1` | 完成；Windows/Linux/macOS CI 通过 |
+| 1 | 纯 Go SQLite 驱动 modernc.org/sqlite v1.60.1 | 完成；Windows/Linux/macOS CI 通过 |
 | 2 | Schema v2、统一事件表、分卷身份、统计触发器和 FTS5 | 完成；Schema 与旧库隔离测试通过 |
 | 3 | 单写/有界只读连接池、4096 队列、100 条批量、150ms 刷新、失败状态统计 | 完成；并发、重试和关闭对账测试通过 |
 | 4 | 事件游标查询、冷载荷按需读取、FTS 和只读分析 | 完成；查询边界测试通过 |
@@ -126,20 +126,22 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 | 6 | Engine 的 TCP/UDP/HTTP/串口/VirtualCOM 事件接入新 Recorder | 已接入；协议与会话自动化测试通过，真实设备验收待做 |
 | 7 | 50 MB 自动切卷、跨卷会话连续性、候选卷恢复、重启恢复 | 已实现；切卷测试使用较小阈值加速，真实 50 MB 长时压测待做 |
 | 8 | 失败批次内存保留及 sidecar 持久化 | 部分完成；关闭/切卷失败时保存 sidecar，启动后自动恢复/重放尚未实现 |
-| 9 | ZIP 支持诊断包、元数据检查、脱敏和 GUI 导出入口 | 完成；独立的 AI `.ai.json` 诊断查询仍未实现 |
-| 10 | 五平台桌面安装包构建与包完整性校验 | 通过；10,000 条/秒压力测试、GUI 实机和真实串口验收待做 |
+| 9 | ZIP 支持诊断包、元数据检查、脱敏和 GUI 导出入口 | 完成；独立的 AI .ai.json 诊断查询仍未实现 |
+| 10 | 五平台桌面包构建、完整性校验及 Recorder 持续吞吐 | 完成；Linux AMD64 6-byte payload 基准达到 16,158 条/秒；GUI 实机和真实串口验收待做 |
 
 说明：失败批次提交结果不确定时不能盲目自动重放。当前 sidecar 用于持久保留和诊断，自动恢复策略需要单独设计幂等导入与人工确认流程。
 
-## 七、五平台构建验收记录
+## 七、五平台构建与性能验收记录
 
-- 代码提交：`19bf2a148e5d197bc3ccf7b3159dcedb899b504c`。
-- SQLite CI：Windows 测试、Linux Race/Vet、macOS 桌面桥接构建全部通过。
-- 桌面包构建：Windows x64、Linux AMD64、Linux ARM64、macOS Intel、macOS Apple Silicon 全部通过。
+- 验收代码提交：867df100ef829eff0ad353f8c29185e7ed5ecf89。
+- SQLite CI： https://github.com/xiaolengWangWang/serial-tool/actions/runs/47598309790 — success。
+- 五平台桌面包构建：https://github.com/xiaolengWangWang/serial-tool/actions/runs/47598309813 — success。
+- Linux Recorder 持续写入基准：Go 1.26.0、Linux AMD64、Intel Xeon 6975P-C、5 秒、6-byte payload，提交 108,519 条，测得 16,158 events/s（61,888 ns/op、1,931 B/op、43 allocs/op）。
+- 性能优化：每个批次复用 sessions/events/event_payloads 预编译 SQL statement；同一 CI Runner 优化前 8,359 events/s，优化后 16,158 events/s。
 - Windows 交付：完整 ZIP 与 GUI ZIP 均生成；两个 ZIP 的 CRC 和内部 SHA256 清单逐文件校验通过。
-- Linux 交付：两个架构的 ELF 类型、tar.gz 内容和外层 Artifact SHA256 校验通过；AMD64 二进制 `--version` 返回 `0.11.10`。
-- macOS 交付：Intel 与 Apple Silicon DMG 均生成，外层 ZIP CRC、Artifact SHA256 和 UDIF `koly` 结束标记校验通过。
-- Windows bsdtar 生成 7z 时会异常退出（`-1073741819`）；现已降级为可选格式，失败不阻断完整 ZIP/GUI ZIP。当前交付不依赖 7z。
+- Linux 交付：AMD64、ARM64 ELF 类型、tar.gz 内容和 Artifact SHA256 校验通过；AMD64 二进制 --version 返回 0.11.10。
+- macOS 交付：Intel 与 Apple Silicon DMG 均生成，外层 ZIP CRC、Artifact SHA256 和 UDIF koly 结束标记校验通过。
+- Windows bsdtar 生成 7z 时会异常退出（-1073741819）；现已降级为可选格式，失败不阻断完整 ZIP/GUI ZIP。当前交付不依赖 7z。
 - 当前构建为验收附件，不是 GitHub Release；未创建正式 Tag，未合并 main。Android 构建在本轮 push CI 中按条件跳过。
 
 ## 八、合并 main 的准入门槛
