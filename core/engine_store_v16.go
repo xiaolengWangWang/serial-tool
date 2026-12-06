@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,10 +46,14 @@ func (m *contextMutex) LockContext(ctx context.Context) error {
 	}
 	m.init()
 	select {
-	case <-m.token:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-m.token:
+		if err := ctx.Err(); err != nil {
+			m.token <- struct{}{}
+			return err
+		}
+		return nil
 	}
 }
 
@@ -70,6 +73,9 @@ type EngineStore struct {
 	rotationStopped bool
 	leaseClosed bool
 	failedBatchSidecarPath string
+	failedBatchSidecarStoreUID string
+	failedBatchSidecarVolumeID string
+	failedBatchSidecarEvents int64
 	db *UnifiedDB
 	recorder *UnifiedRecorder
 	dir, path string
@@ -510,11 +516,15 @@ func estimateFailedBatchEventJSONBytes(event UnifiedEvent, limit int64) (int64, 
 		estimate += length * 6
 	}
 	payloadLength := int64(len(event.Payload))
+	remaining := limit - estimate
+	if payloadLength > remaining {
+		return 0, errFailedBatchSidecarTooLarge
+	}
 	base64Length := (payloadLength/3)*4
 	if payloadLength%3 != 0 {
 		base64Length += 4
 	}
-	if base64Length > limit-estimate {
+	if base64Length > remaining {
 		return 0, errFailedBatchSidecarTooLarge
 	}
 	return estimate + base64Length, nil
@@ -689,9 +699,16 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 			return errors.Join(recorderErr, fmt.Errorf("失败批次对账不一致：sidecar 事件 %d 条，未提交统计 %d 条；数据库连接和 Lease 保持打开", len(events), stats.Uncommitted))
 		}
 		if len(events) > 0 {
+			meta, metaErr := db.VolumeMetadata(ctx)
+			if metaErr != nil {
+				return errors.Join(recorderErr, fmt.Errorf("读取失败批次存储身份失败；数据库连接和 Lease 保持打开：%w", metaErr))
+			}
 			path, sidecarErr := writeFailedBatchSidecar(s.dir, db, events)
 			if path != "" {
 				s.failedBatchSidecarPath = path
+				s.failedBatchSidecarStoreUID = meta.StoreUID
+				s.failedBatchSidecarVolumeID = meta.VolumeID
+				s.failedBatchSidecarEvents = int64(len(events))
 			}
 			if sidecarErr != nil {
 				return errors.Join(recorderErr, fmt.Errorf("写入失败批次 sidecar 失败；数据库连接和 Lease 保持打开，可重试关闭：%w", sidecarErr))
@@ -703,6 +720,19 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 	}
 
 	if s.failedBatchSidecarPath != "" {
+		// Re-validate the persisted recovery file on every Close retry. The DB
+		// may already have been closed by a previous attempt that then failed
+		// while releasing the lease; never release the remaining lease if the
+		// only copy of uncommitted events has disappeared or become corrupt.
+		sidecar, verifyErr := readFailedBatchSidecar(s.failedBatchSidecarPath)
+		if verifyErr != nil {
+			return errors.Join(recorderErr, fmt.Errorf("失败批次 sidecar 复核失败；数据库和 Lease 保持现状，可重试：%w", verifyErr))
+		}
+		if sidecar.StoreUID != s.failedBatchSidecarStoreUID ||
+			sidecar.VolumeID != s.failedBatchSidecarVolumeID ||
+			int64(len(sidecar.Events)) != s.failedBatchSidecarEvents {
+			return errors.Join(recorderErr, errors.New("失败批次 sidecar 身份或事件数量与首次持久化记录不一致；数据库和 Lease 保持现状"))
+		}
 		if err := os.Remove(s.failedBatchSidecarPath + ".tmp"); err != nil && !os.IsNotExist(err) {
 			return errors.Join(recorderErr, fmt.Errorf("清理失败批次 sidecar 临时文件失败；数据库连接和 Lease 保持打开：%w", err))
 		}
