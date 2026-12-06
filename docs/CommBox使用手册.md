@@ -8,9 +8,9 @@ Windows 在“帮助 → 完整使用手册”或按 F1 打开离线手册。选
 
 发布页：https://gitee.com/sun_xuanqi/serial-tool/releases（国内推荐），https://github.com/xiaolengWangWang/serial-tool/releases（两边安装包相同）
 
-Windows：解压 ZIP 或 7z，运行 CommBox.exe。日常使用可选体积较小的 GUI 包，包含主程序、内置虚拟串口管理和手册；完整包另含命令行及独立 VirtualCOM。CommBox-CLI.exe 是命令行工具；VirtualCOM-GUI.exe 和 VirtualCOM.exe 可独立管理虚拟串口。主程序已集成虚拟串口管理，通常无需另开它们。
+Windows：解压 ZIP，运行 CommBox.exe。日常使用可选体积较小的 GUI 包，包含主程序、内置虚拟串口管理和手册；完整包另含命令行及独立 VirtualCOM。CommBox-CLI.exe 是命令行工具；VirtualCOM-GUI.exe 和 VirtualCOM.exe 可独立管理虚拟串口。主程序已集成虚拟串口管理，通常无需另开它们。
 
-macOS：按 Apple Silicon / Intel 下载 DMG，把 CommBox.app 拖入 Applications。安装包为临时签名，首次启动可通过访达右键“打开”，或在系统设置“隐私与安全性”中确认。
+macOS：按 Apple Silicon / Intel 下载 DMG，把 CommBox.app 拖入 Applications。安装包使用 ad-hoc 临时签名，未进行 Apple 公证；首次启动如被 Gatekeeper 拦截，可在访达中右键“打开”，或在系统设置“隐私与安全性”中确认。
 
 Linux：解压对应 amd64 / arm64 包，给 commbox-linux-* 添加执行权限后从终端运行。本平台提供命令行工具。
 
@@ -122,9 +122,11 @@ AI 面板勾选附带报文后，选择范围和主题，点击本地检查，�
 
 历史窗口右侧可向 AI 提问，首次发送会附带本地报告摘要；与主界面附带报文选项是独立上下文。点击本地分析本身不会上传。
 
-GUI 数据目录：Windows 为 %APPDATA%\CommBox\data，macOS 为 ~/Library/Application Support/CommBox/data，可用数据目录 / 数据库位置按钮打开。按日期及约 100 MiB 大小分片，保存原始字节与会话信息。
+GUI 数据目录：Windows 为 %APPDATA%\CommBox\data，macOS 为 ~/Library/Application Support/CommBox/data，可用“数据目录 / 数据库位置”按钮打开。新版采用 SQLite v1.6.0 Schema v2，分卷文件名为 `commbox-volume-v2-000001.sqlite3`、`commbox-volume-v2-000002.sqlite3` 等。默认分卷触发阈值为 50 MiB（52,428,800 字节），后台每 500 ms 检查数据库、WAL 和 SHM 文件总大小；50 MiB 是自动切卷触发阈值，不是硬上限，单次大批量写入可能使活动卷略超阈值后再切卷。分卷通过 `store_uid`、`volume_id`、`previous_volume_id` 关联，历史分析可选择多个分卷连续查询。
 
-自动清理默认按 30 天和总量 1 GiB 限制移除旧数据库，因此历史不是永久保存。长期存档请及时备份；停止采集、退出后复制整个数据目录，避免移动正在使用的数据库。普通 CLI 收发不自动写入 GUI 采集历史。
+旧版 `serial-data-*.sqlite3` 数据库及开发阶段 Schema v1 与当前 Schema v2 不兼容。新版不会自动迁移、导入、修改或删除旧数据库；旧文件保持原样，也不会出现在新版历史分析列表中。需要保留旧历史时，请单独备份旧数据目录，并使用对应旧版程序读取。
+
+封存分卷会在 `archives/` 下压缩为 `.gz`，同时生成 `.manifest.json` 校验清单；原始 SQLite 分卷不会因归档而删除。当前没有按 30 天或 1 GiB 自动删除旧分卷的策略，需自行规划磁盘容量。备份前请退出所有 CommBox / VirtualCOM 实例，并复制整个数据目录（包括分卷、`archives/`、清单和失败批次 sidecar）；不要只复制活动数据库或手动删除卷链中的单个文件。普通 CLI 收发不自动写入 GUI 采集历史。
 
 ## 11. Windows 虚拟串口
 
