@@ -105,6 +105,25 @@ type diagnosticStoreSnapshot struct {
 	lastRotationError string
 }
 
+// redactDiagnosticPath removes the local data-directory prefix from diagnostic
+// errors. SQLite and filesystem errors often include absolute paths, which must
+// not disclose a user's home directory when a support bundle is shared.
+func redactDiagnosticPath(message, dir string) string {
+	if message == "" || strings.TrimSpace(dir) == "" {
+		return message
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		root = filepath.Clean(dir)
+	}
+	for _, candidate := range []string{root, filepath.ToSlash(root)} {
+		if candidate != "" {
+			message = strings.ReplaceAll(message, candidate, "<data-dir>")
+		}
+	}
+	return message
+}
+
 func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -119,7 +138,7 @@ func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
 		recorder: s.recorder.Stats(),
 	}
 	if s.lastRotationError != nil {
-		snapshot.lastRotationError = s.lastRotationError.Error()
+		snapshot.lastRotationError = redactDiagnosticPath(s.lastRotationError.Error(), s.dir)
 	}
 	return snapshot, nil
 }
@@ -131,7 +150,7 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 		var err error
 		volume, err = readUnifiedVolumeFile(ctx, path)
 		if err != nil {
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 	}
@@ -165,46 +184,46 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 	}
 
 	db, err := sql.Open("sqlite", unifiedSQLiteURI(path, "ro", false))
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	if err := db.PingContext(ctx); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := db.PingContext(ctx); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	if err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&report.SQLiteVersion); err != nil {
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
 
 	integrityRows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	var integrityMessages []string
 	for integrityRows.Next() {
 		var message string
 		if err := integrityRows.Scan(&message); err != nil {
 			integrityRows.Close()
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 		if len(integrityMessages) < 100 { integrityMessages = append(integrityMessages, message) }
 	}
 	if err := integrityRows.Err(); err != nil {
 		integrityRows.Close()
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
-	if err := integrityRows.Close(); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := integrityRows.Close(); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	report.IntegrityOK = len(integrityMessages) == 1 && integrityMessages[0] == "ok"
 	report.IntegrityCheck = strings.Join(integrityMessages, "; ")
 	if len(integrityMessages) == 0 { report.IntegrityCheck = "no result" }
 
 	fkRows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	for fkRows.Next() {
 		var table, parent string
 		var rowID sql.NullInt64
 		var fkID int
 		if err := fkRows.Scan(&table, &rowID, &parent, &fkID); err != nil {
 			fkRows.Close()
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 		report.ForeignKeyViolations++
@@ -214,10 +233,10 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 	}
 	if err := fkRows.Err(); err != nil {
 		fkRows.Close()
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
-	if err := fkRows.Close(); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := fkRows.Close(); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	return report, volume, nil
 }
 
@@ -230,7 +249,7 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 	for _, path := range paths {
 		item := FailedBatchDiagnostic{Filename: filepath.Base(path)}
 		info, err := os.Stat(path)
-		if err != nil { item.Error = err.Error(); out = append(out, item); warnings = append(warnings, item.Filename+": "+err.Error()); continue }
+		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
 		if info.Size() > diagnosticSidecarReadLimit {
 			item.Error = fmt.Sprintf("sidecar 超过 %d 字节安全读取上限", diagnosticSidecarReadLimit)
 			out = append(out, item)
@@ -238,7 +257,7 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 			continue
 		}
 		data, err := os.ReadFile(path)
-		if err != nil { item.Error = err.Error(); out = append(out, item); warnings = append(warnings, item.Filename+": "+err.Error()); continue }
+		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
 		var sidecar failedBatchSidecar
 		if err := json.Unmarshal(data, &sidecar); err != nil {
 			item.Error = err.Error()
@@ -271,7 +290,7 @@ func collectArchiveManifests(dir string) ([]ArchiveManifest, []string) {
 	warnings := make([]string, 0)
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
-		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+err.Error()); continue }
+		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+redactDiagnosticPath(err.Error(), dir)); continue }
 		var manifest ArchiveManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
 			warnings = append(warnings, filepath.Base(path)+": 归档清单格式无效")
@@ -382,7 +401,7 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 		report.Volumes = append(report.Volumes, volumeReport)
 		if inspectErr != nil {
 			report.VolumeChainValid = false
-			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 检查失败：%v", filepath.Base(path), inspectErr))
+			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 检查失败：%s", filepath.Base(path), redactDiagnosticPath(inspectErr.Error(), snapshot.dir)))
 			continue
 		}
 		chain = append(chain, volume)
@@ -399,7 +418,7 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 		report.VolumeChainValid = false
 	} else if err := validateUnifiedVolumeChain(chain); err != nil {
 		report.VolumeChainValid = false
-		report.Warnings = append(report.Warnings, "分卷链校验失败："+err.Error())
+		report.Warnings = append(report.Warnings, "分卷链校验失败："+redactDiagnosticPath(err.Error(), snapshot.dir))
 	}
 
 	var sidecarWarnings []string

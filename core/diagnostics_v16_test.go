@@ -3,6 +3,7 @@ package core
 import (
 	"archive/zip"
 	"time"
+	"fmt"
 	"context"
 	"encoding/json"
 	"io"
@@ -117,7 +118,46 @@ func TestExportDiagnosticBundleSummarizesFailedBatchWithoutPayload(t *testing.T)
 	}
 }
 
-func TestExportDiagnosticBundleRefusesOverwrite(t *testing.T) {
+func TestExportDiagnosticBundleRedactsLocalDataDirectoryFromErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sensitive-home-path-marker", "CommBox", "data")
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	store.lastRotationError = fmt.Errorf("archive failed for %s: permission denied", dir)
+	// A directory with a sidecar filename causes ReadFile to return an OS error
+	// that normally embeds the absolute path.
+	badSidecar := filepath.Join(dir, "commbox-failed-batch-path-leak.json")
+	if err := os.Mkdir(badSidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "redacted-diagnostic.zip")
+	if _, err := store.ExportDiagnosticBundle(context.Background(), destination); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.OpenReader(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+
+	for _, name := range []string{"manifest.json", "failed-batches/index.json"} {
+		content := readDiagnosticEntry(t, archive, name)
+		if strings.Contains(content, dir) || strings.Contains(content, "sensitive-home-path-marker") {
+			t.Fatalf("%s leaked the absolute data directory: %s", name, content)
+		}
+	}
+	var report DiagnosticReport
+	if err := json.Unmarshal([]byte(readDiagnosticEntry(t, archive, "manifest.json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report.LastRotationError, "<data-dir>") {
+		t.Fatalf("last rotation error was not sanitized: %q", report.LastRotationError)
+	}
+}
+
 	store, err := OpenEngineStore(t.TempDir())
 	if err != nil { t.Fatal(err) }
 	defer store.Close()
