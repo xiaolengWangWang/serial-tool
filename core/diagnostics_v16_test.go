@@ -2,6 +2,7 @@ package core
 
 import (
 	"archive/zip"
+	"time"
 	"context"
 	"encoding/json"
 	"io"
@@ -128,4 +129,79 @@ func TestExportDiagnosticBundleRefusesOverwrite(t *testing.T) {
 	data, err := os.ReadFile(destination)
 	if err != nil { t.Fatal(err) }
 	if string(data) != "keep" { t.Fatal("existing diagnostic destination was modified") }
+}
+
+
+func TestExportDiagnosticBundleDoesNotBlockPacketWrites(t *testing.T) {
+	store := openEngineStoreForTest(t)
+	store.SetCaptureKey("diagnostic-concurrent-write-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5503", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 16<<20)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	if err := store.Record(Packet{
+		ID: "diagnostic-export-seed", SessionKey: "diagnostic-concurrent-write-session",
+		Direction: "TX", Transport: "TCP", Data: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+
+	exportDone := make(chan error, 1)
+	go func() {
+		_, err := store.ExportDiagnosticBundle(context.Background(), filepath.Join(store.Dir(), "concurrent-diagnostic.zip"))
+		exportDone <- err
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	observedExport := false
+	storeMutexAvailable := false
+	for time.Now().Before(deadline) {
+		if store.rotationMu.TryLock() {
+			store.rotationMu.Unlock()
+		} else {
+			observedExport = true
+			if store.mu.TryLock() {
+				store.mu.Unlock()
+				storeMutexAvailable = true
+				break
+			}
+		}
+		select {
+		case err := <-exportDone:
+			if err != nil {
+				t.Fatalf("export diagnostic bundle: %v", err)
+			}
+			if !storeMutexAvailable {
+				t.Fatal("diagnostic export completed without exposing a write-available window")
+			}
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !observedExport {
+		t.Fatal("did not observe diagnostic export holding the rotation lock")
+	}
+	if !storeMutexAvailable {
+		t.Fatal("diagnostic export held EngineStore.mu for the duration of volume inspection")
+	}
+
+	if err := store.Record(Packet{
+		ID: "diagnostic-export-concurrent-rx", SessionKey: "diagnostic-concurrent-write-session",
+		Direction: "RX", Transport: "TCP", Data: []byte{0x01, 0x03, 0x02, 0x00, 0x2A},
+	}); err != nil {
+		t.Fatalf("packet write was blocked or rejected during diagnostic export: %v", err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+	select {
+	case err := <-exportDone:
+		if err != nil {
+			t.Fatalf("export diagnostic bundle: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("diagnostic export did not finish")
+	}
 }
