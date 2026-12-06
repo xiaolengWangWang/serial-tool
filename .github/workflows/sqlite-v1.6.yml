@@ -57,7 +57,7 @@ jobs:
 
   macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -66,6 +66,12 @@ jobs:
           cache: true
       - name: Verify unified SQLite driver
         run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests with race detector
+        run: go test -race -count=1 -timeout=10m ./...
+      - name: Go vet
+        run: go vet ./...
       - name: Build macOS desktop bridge
         run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
 
