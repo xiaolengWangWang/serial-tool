@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +78,7 @@ type EngineStore struct {
 	failedBatchSidecarStoreUID string
 	failedBatchSidecarVolumeID string
 	failedBatchSidecarEvents int64
+	failedBatchSidecarSHA256 string
 	db *UnifiedDB
 	recorder *UnifiedRecorder
 	dir, path string
@@ -624,6 +627,23 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 	return path, nil
 }
 
+func digestFailedBatchSidecar(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	written, err := io.Copy(hash, io.LimitReader(file, maxFailedBatchRecoveryBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if written <= 0 || written > maxFailedBatchRecoveryBytes {
+		return "", fmt.Errorf("失败批次 sidecar 大小无效：%d bytes", written)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
 func (s *EngineStore) RecorderStats() RecorderStats {
 	s.mu.RLock()
 	rec := s.recorder
@@ -692,6 +712,9 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 	defer lock.Close()
 
 	db := s.db
+	if db == nil {
+		return errors.Join(recorderErr, errors.New("SQLite EngineStore 数据库连接为空，Lease 保持打开"))
+	}
 	if recorderErr != nil && s.failedBatchSidecarPath == "" {
 		events := s.recorder.FailedEvents()
 		stats := s.recorder.Stats()
@@ -709,6 +732,11 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 				s.failedBatchSidecarStoreUID = meta.StoreUID
 				s.failedBatchSidecarVolumeID = meta.VolumeID
 				s.failedBatchSidecarEvents = int64(len(events))
+				digest, digestErr := digestFailedBatchSidecar(path)
+				if digestErr != nil {
+					return errors.Join(recorderErr, sidecarErr, fmt.Errorf("计算失败批次 sidecar SHA256 失败；数据库连接和 Lease 保持打开：%w", digestErr))
+				}
+				s.failedBatchSidecarSHA256 = digest
 			}
 			if sidecarErr != nil {
 				return errors.Join(recorderErr, fmt.Errorf("写入失败批次 sidecar 失败；数据库连接和 Lease 保持打开，可重试关闭：%w", sidecarErr))
@@ -732,6 +760,15 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 			sidecar.VolumeID != s.failedBatchSidecarVolumeID ||
 			int64(len(sidecar.Events)) != s.failedBatchSidecarEvents {
 			return errors.Join(recorderErr, errors.New("失败批次 sidecar 身份或事件数量与首次持久化记录不一致；数据库和 Lease 保持现状"))
+		}
+		digest, digestErr := digestFailedBatchSidecar(s.failedBatchSidecarPath)
+		if digestErr != nil {
+			return errors.Join(recorderErr, fmt.Errorf("计算失败批次 sidecar SHA256 失败；数据库和 Lease 保持现状：%w", digestErr))
+		}
+		if s.failedBatchSidecarSHA256 == "" {
+			s.failedBatchSidecarSHA256 = digest
+		} else if digest != s.failedBatchSidecarSHA256 {
+			return errors.Join(recorderErr, errors.New("失败批次 sidecar SHA256 与首次持久化记录不一致；数据库和 Lease 保持现状"))
 		}
 		if err := os.Remove(s.failedBatchSidecarPath + ".tmp"); err != nil && !os.IsNotExist(err) {
 			return errors.Join(recorderErr, fmt.Errorf("清理失败批次 sidecar 临时文件失败；数据库连接和 Lease 保持打开：%w", err))
