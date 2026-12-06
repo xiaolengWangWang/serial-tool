@@ -345,3 +345,104 @@ func TestOpenEngineStoreCreatesNextVolumeAfterSealedVolume(t *testing.T) {
 	});err!=nil{t.Fatal(err)}
 	if state!="INTERRUPTED"{t.Fatalf("restored session state=%s, want INTERRUPTED",state)}
 }
+
+
+func TestEngineStoreAutoRotatesAtProduction50MiBThreshold(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.volumeLimit != 50<<20 {
+		t.Fatalf("default volume limit = %d bytes, want 50 MiB", store.volumeLimit)
+	}
+	store.SetCaptureKey("production-threshold-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5502", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := store.Path()
+
+	// Use a deterministic payload slightly larger than the production limit.
+	// The database stores the uncompressed BLOB, so this exercises the actual
+	// SQLite/WAL family-size threshold rather than a test-only small limit.
+	payload := make([]byte, 52<<20)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	if err := store.Record(Packet{
+		ID: "production-threshold-tx", SessionKey: "production-threshold-session",
+		Timestamp: time.Now().UTC(), Direction: "TX", Transport: "TCP",
+		Endpoint: "127.0.0.1:5502", Source: "发送", Data: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+	waitVolumeSequence(t, store, 2)
+	newPath := store.Path()
+	if newPath == oldPath {
+		t.Fatal("production 50 MiB threshold did not rotate the active volume")
+	}
+
+	if err := store.Record(Packet{
+		ID: "production-threshold-rx", SessionKey: "production-threshold-session",
+		Timestamp: time.Now().UTC(), Direction: "RX", Transport: "TCP",
+		Endpoint: "127.0.0.1:5502", Source: "接收", Data: []byte{0x01, 0x03, 0x02, 0x00, 0x2A},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineStoreRecorderIdle(t, store)
+	store.EndSession()
+	waitEngineStoreRecorderIdle(t, store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDB, err := sql.Open("sqlite", oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldDB.Close()
+	newDB, err := sql.Open("sqlite", newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newDB.Close()
+
+	var oldState, oldVolumeID string
+	var oldSequence int64
+	if err := oldDB.QueryRow("SELECT state, volume_id, sequence_no FROM volume_meta WHERE singleton=1").Scan(&oldState, &oldVolumeID, &oldSequence); err != nil {
+		t.Fatal(err)
+	}
+	var payloadLength, storedLength int
+	var firstBytes, lastBytes []byte
+	if err := oldDB.QueryRow(`SELECT e.payload_len, length(p.raw_bytes), substr(p.raw_bytes, 1, 4), substr(p.raw_bytes, -4)
+		FROM events e JOIN event_payloads p ON p.event_id=e.id
+		WHERE e.event_uid='production-threshold-tx'`).Scan(&payloadLength, &storedLength, &firstBytes, &lastBytes); err != nil {
+		t.Fatal(err)
+	}
+	if oldState != "SEALED" || oldSequence != 1 {
+		t.Fatalf("old volume state=%s sequence=%d, want SEALED/1", oldState, oldSequence)
+	}
+	if payloadLength != len(payload) || storedLength != len(payload) ||
+		!bytes.Equal(firstBytes, payload[:4]) || !bytes.Equal(lastBytes, payload[len(payload)-4:]) {
+		t.Fatalf("50 MiB+ payload was not preserved: payload_len=%d stored_len=%d first=%x last=%x", payloadLength, storedLength, firstBytes, lastBytes)
+	}
+
+	var newState, previousVolumeID string
+	var newSequence, txCount, rxCount int
+	if err := newDB.QueryRow(`SELECT m.state, m.previous_volume_id, m.sequence_no, s.tx_count, s.rx_count
+		FROM volume_meta m CROSS JOIN sessions s
+		WHERE m.singleton=1 AND s.session_uid='production-threshold-session'`).Scan(&newState, &previousVolumeID, &newSequence, &txCount, &rxCount); err != nil {
+		t.Fatal(err)
+	}
+	if newState != "ACTIVE" || newSequence != 2 || previousVolumeID != oldVolumeID || txCount != 1 || rxCount != 1 {
+		t.Fatalf("new volume/session state=%s sequence=%d previous=%s tx=%d rx=%d", newState, newSequence, previousVolumeID, txCount, rxCount)
+	}
+	archive := filepath.Join(dir, "archives", filepath.Base(oldPath)+".gz")
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("50 MiB volume archive missing: %v", err)
+	}
+	if _, err := os.Stat(archive + ".manifest.json"); err != nil {
+		t.Fatalf("50 MiB volume archive manifest missing: %v", err)
+	}
+}
