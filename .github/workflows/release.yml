@@ -4,6 +4,8 @@ on:
     branches:
       - feature/sqlite-unified-v1.6.0-implementation
       - 'release/**'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       scope:
