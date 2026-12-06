@@ -194,7 +194,8 @@ try {
     }
 } finally { $packedGui.Dispose() }
 
-foreach ($path in @($source, $full7z, $guiZip, $gui7z)) {
+$packagePaths = @($source, $guiZip, $full7z, $gui7z) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+foreach ($path in $packagePaths) {
     [pscustomobject]@{
         Path = $path
         Bytes = (Get-Item -LiteralPath $path).Length
