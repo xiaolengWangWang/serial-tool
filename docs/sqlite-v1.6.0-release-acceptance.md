@@ -10,17 +10,18 @@
 - SQLite：`v1.6.0 / Schema v2`
 - main 基线：`c963803c68f67efc467637ed58e6bee789566b15`
 - 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
-- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`（比 main 超前 27 个提交，落后 0 个）
-- 当前代码提交：`37f43d4be89bd136c2f5017af023d63adf928a15`
+- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`（比 main 超前 32 个提交，落后 0 个）
+- 当前代码提交：`70b9171d8ad25ca7ae96804d97d70aa8a04e4bad`
 - 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限与 SHA-256 校验、诊断路径脱敏、有界文件读取、归档清单限额、归档/恢复防覆盖、设置文件符号链接防护及原子写入。
-- 当前提交 CI：Run `47666215461`（Windows/Linux 全量测试）与 `47666215451`（五平台构建及 Linux Race Detector），均已通过。
+- 最新提交自动触发的 CommBox CI：Run `47669351847`，Ubuntu 24.04 与 Windows 2025 测试均通过。
+- 最新提交 Build and release：Run `47669352102` 已取消（未产出本提交的五平台 Artifact）；此前五平台 Artifact 属于旧提交，不能作为当前提交的构建凭证。
 - 最新五平台产物来自 Run `47666215451`：Windows x64 Artifact `15994577851`、Linux ARM64 `15994652300`、macOS Intel `15993848816`、macOS Apple Silicon `15995230337`、Linux AMD64 `15995060671`。
 - 五个外层 Artifact ZIP 均通过 CRC 检查；Windows 完整 ZIP 与 GUI ZIP 内部 SHA-256 清单逐项匹配；Linux AMD64/ARM64 tar.gz 可读取，二进制分别为静态链接 x86-64 / AArch64，AMD64 `-version` 返回 `1.1.2`。
 - macOS Intel / Apple Silicon DMG 由原生 Runner 完成只读挂载、App 主程序、Applications 链接、Info.plist 版本及代码签名检查。以上是 Actions 构建附件，不是 GitHub Release。
 - v1.1.2 Tag：未创建；GitHub Release：未发布。
 - 尚需人工验收：Windows/macOS GUI 启动与数据库管理操作、真实串口 loopback、50 MiB 阈值小时级多卷压力、失败批次人工恢复演练，以及参考硬件性能复测。
 - 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 合并后从已验收 main 创建正式发布分支。
-- 当前尚无审核修复 PR；完成代码和文档集中复核后创建 Draft PR，测试通过后再合并 main。
+- 当前尚无审核修复 PR；代码复核仍在进行。完成集中复核后创建 Draft PR，再执行最终统一测试与发布验收。
 
 ## 历史实施与性能快照
 
