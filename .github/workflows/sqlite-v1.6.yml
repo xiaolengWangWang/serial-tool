@@ -79,7 +79,9 @@ jobs:
       - name: macOS GUI layout smoke test
         run: |
           mkdir -p "$RUNNER_TEMP/commbox-layout" "$RUNNER_TEMP/commbox-data"
-          COMMBOX_DATA_DIR="$RUNNER_TEMP/commbox-data" COMMBOX_LAYOUT_CHECK_DIR="$RUNNER_TEMP/commbox-layout" go run ./apps/macos
+          COMMBOX_DATA_DIR="$RUNNER_TEMP/commbox-data" \
+          COMMBOX_LAYOUT_CHECK_DIR="$RUNNER_TEMP/commbox-layout" \
+          go run ./apps/macos
 
   windows:
     runs-on: windows-2025
