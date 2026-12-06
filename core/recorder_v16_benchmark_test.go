@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -42,12 +41,16 @@ func BenchmarkUnifiedRecorderCommitThroughput(b *testing.B) {
 	b.ResetTimer()
 	start := time.Now()
 	for i := 0; i < b.N; i++ {
+		eventUID, err := newUnifiedEventUID()
+		if err != nil {
+			b.Fatal(err)
+		}
 		event := UnifiedEvent{
+			EventUID: eventUID,
 			SessionUID: session.UID,
 			Protocol: session.Protocol,
 			Target: session.Target,
 			StartedAt: session.StartedAt,
-			RequestID: fmt.Sprintf("bench-%d", i),
 			Direction: "RX",
 			EventType: "FRAME",
 			Status: "SUCCESS",
