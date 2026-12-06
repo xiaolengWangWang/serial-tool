@@ -74,6 +74,12 @@ jobs:
         run: go vet ./...
       - name: Build macOS desktop bridge
         run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
+      - name: macOS GUI layout smoke test
+        run: |
+          mkdir -p "$RUNNER_TEMP/commbox-layout" "$RUNNER_TEMP/commbox-data"
+          COMMBOX_DATA_DIR="$RUNNER_TEMP/commbox-data" \
+          COMMBOX_LAYOUT_CHECK_DIR="$RUNNER_TEMP/commbox-layout" \
+          go run ./apps/macos
 
   windows:
     runs-on: windows-2025
