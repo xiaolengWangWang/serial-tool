@@ -53,28 +53,16 @@ jobs:
           compression-level: 0
           path: build/release/CommBox-*-Windows-x64.zip
           if-no-files-found: error
-      - name: Ensure native 7-Zip is installed
-        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
-        shell: pwsh
-        run: |
-          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
-            choco install 7zip --no-progress --yes
-          }
-          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
-            throw '7-Zip CLI installation failed'
-          }
-      - name: Build and verify remaining Windows preview packages
+      - name: Build and verify Windows GUI ZIP preview
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         shell: pwsh
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
-          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel 9
+          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         with:
           name: commbox-windows-preview-${{ github.sha }}
           compression-level: 0
-          path: |
-            build/release/*.7z
-            build/release/*-GUI.zip
+          path: build/release/*-GUI.zip
           if-no-files-found: error

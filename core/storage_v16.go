@@ -27,21 +27,28 @@ const ProfileDesktop DBProfile = "desktop"
 var ErrUnsupportedDatabaseSchema = recorder.ErrUnsupportedSchema
 
 type UnifiedDB struct {
-	mu      sync.RWMutex
-	writer  *sql.DB
-	readers *sql.DB
-	path    string
-	profile DBProfile
-	closed  bool
+	mu        sync.RWMutex
+	writer    *sql.DB
+	readers   *sql.DB
+	path      string
+	profile   DBProfile
+	storeUID  string
+	volumeID  string
+	volumeSeq int64
+	closed    bool
 }
 
 func init() {
 	sqlite.StrictPragmas(true)
 }
 
-// OpenUnifiedDB opens only an empty or explicitly versioned unified v1.6 database.
- // Previous SQLite layouts are rejected read-only and are never migrated.
+// OpenUnifiedDB opens a new-format v1.6 event volume. Previous database formats
+// are rejected without migration or modification.
 func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
+	return OpenUnifiedDBWithIdentity(ctx, path, recorder.VolumeIdentity{})
+}
+
+func OpenUnifiedDBWithIdentity(ctx context.Context, path string, identity recorder.VolumeIdentity) (*UnifiedDB, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -102,11 +109,17 @@ func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
 		return nil, errors.New("SQLite 外键约束未启用")
 	}
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 30*time.Second)
-	err = ensureUnifiedSchema(schemaCtx, writer)
+	err = recorder.MigrateWithIdentity(schemaCtx, writer, identity)
 	schemaCancel()
 	if err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("初始化 SQLite v1.6 schema 失败：%w", err)
+	}
+
+	meta, err := recorder.ReadVolumeMetadata(ctx, writer)
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
 	}
 
 	readers, err := sql.Open("sqlite", unifiedSQLiteURI(abs, "ro", false))
@@ -136,7 +149,10 @@ func OpenUnifiedDB(ctx context.Context, path string) (*UnifiedDB, error) {
 		}
 		return nil, errors.New("SQLite 只读连接池未启用 query_only")
 	}
-	return &UnifiedDB{writer: writer, readers: readers, path: abs, profile: ProfileDesktop}, nil
+	return &UnifiedDB{
+		writer: writer, readers: readers, path: abs, profile: ProfileDesktop,
+		storeUID: meta.StoreUID, volumeID: meta.VolumeID, volumeSeq: meta.Sequence,
+	}, nil
 }
 
 func unifiedSQLiteURI(path, mode string, writer bool) string {
@@ -181,7 +197,7 @@ func rejectUnsupportedDatabase(ctx context.Context, path string) error {
 			return fmt.Errorf("%w: found %d, supported %d", recorder.ErrFutureSchema, version, UnifiedSchemaVersion)
 		}
 		if version != UnifiedSchemaVersion {
-			return fmt.Errorf("unsupported SQLite schema version: found %d, supported %d", version, UnifiedSchemaVersion)
+			return fmt.Errorf("%w: found schema %d, required schema %d", recorder.ErrUnsupportedSchema, version, UnifiedSchemaVersion)
 		}
 		return nil
 	case recorder.SchemaIncomplete:
@@ -221,14 +237,27 @@ func ensureUnifiedSchema(ctx context.Context, db *sql.DB) error {
 type UnifiedSession struct {
 	UID        string
 	Protocol   string
+	Transport  string
 	Target     string
 	ConfigJSON string
 	StartedAt  int64
 }
 
+type UnifiedSessionSnapshot struct {
+	Session UnifiedSession
+	State string
+	EndedAt int64
+	ownerUID string
+}
+
+
 // EnsureSession creates the per-volume row for a stable cross-volume session UID.
 // Reusing a UID with different protocol, target or start time is rejected.
 func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) error {
+	return u.ensureSession(ctx, session, "")
+}
+
+func (u *UnifiedDB) ensureSession(ctx context.Context, session UnifiedSession, ownerUID string) error {
 	if ctx == nil { ctx = context.Background() }
 	if strings.TrimSpace(session.UID) == "" { return errors.New("session_uid 不能为空") }
 	switch session.Protocol {
@@ -245,18 +274,34 @@ func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) e
 	tx, err := u.writer.BeginTx(ctx, nil)
 	if err != nil { return err }
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO sessions(session_uid, protocol, target, config_json, started_at) VALUES(?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
-		session.UID, session.Protocol, session.Target, session.ConfigJSON, session.StartedAt); err != nil {
+	var volumeState string
+	if err := tx.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&volumeState); err != nil { return err }
+	if volumeState != "ACTIVE" { return fmt.Errorf("分卷已封存，不能创建新会话：%s", volumeState) }
+	result, err := tx.ExecContext(ctx,
+		"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING",
+		session.UID, session.Protocol, session.Transport, session.Target, session.ConfigJSON, session.StartedAt)
+	if err != nil {
 		return fmt.Errorf("创建会话 %s 失败：%w", session.UID, err)
 	}
-	var protocol, target string
+	if ownerUID != "" {
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted != 1 {
+			return fmt.Errorf("session_uid %s 已存在", session.UID)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO session_owners(session_uid, owner_uid) VALUES (?, ?)", session.UID, ownerUID); err != nil {
+			return err
+		}
+	}
+	var protocol, transport, target string
 	var startedAt int64
-	if err := tx.QueryRowContext(ctx, "SELECT protocol, target, started_at FROM sessions WHERE session_uid=?", session.UID).
-		Scan(&protocol, &target, &startedAt); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT protocol, transport, target, started_at FROM sessions WHERE session_uid=?", session.UID).
+		Scan(&protocol, &transport, &target, &startedAt); err != nil {
 		return err
 	}
-	if protocol != session.Protocol || target != session.Target || startedAt != session.StartedAt {
+	if protocol != session.Protocol || transport != session.Transport || target != session.Target || startedAt != session.StartedAt {
 		return fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", session.UID)
 	}
 	return tx.Commit()
@@ -264,6 +309,88 @@ func (u *UnifiedDB) EnsureSession(ctx context.Context, session UnifiedSession) e
 
 // EndSession marks the session row in this volume as ended. A missing row is
 // reported rather than silently treating a failed session creation as success.
+// SessionSnapshots returns stable session metadata and lifecycle state for volume rollover.
+func (u *UnifiedDB) SessionSnapshots(ctx context.Context) ([]UnifiedSessionSnapshot, error) {
+	if ctx == nil { ctx = context.Background() }
+	var out []UnifiedSessionSnapshot
+	err := u.WithRead(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = readSessionSnapshots(ctx, tx)
+		return err
+	})
+	return out, err
+}
+
+type sessionSnapshotReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readSessionSnapshots(ctx context.Context, db sessionSnapshotReader) ([]UnifiedSessionSnapshot, error) {
+	var hasOwners bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_owners')").Scan(&hasOwners); err != nil {
+		return nil, err
+	}
+	query := `SELECT s.session_uid,s.protocol,s.transport,s.target,s.config_json,
+		s.started_at,COALESCE(s.ended_at,0),s.state,`
+	if hasOwners {
+		query += `COALESCE(o.owner_uid,'') FROM sessions s LEFT JOIN session_owners o ON o.session_uid=s.session_uid`
+	} else {
+		query += `'' FROM sessions s`
+	}
+	rows, err := db.QueryContext(ctx, query+" ORDER BY s.started_at,s.session_uid")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var snapshots []UnifiedSessionSnapshot
+	for rows.Next() {
+		var item UnifiedSessionSnapshot
+		if err := rows.Scan(&item.Session.UID, &item.Session.Protocol, &item.Session.Transport,
+			&item.Session.Target, &item.Session.ConfigJSON, &item.Session.StartedAt,
+			&item.EndedAt, &item.State, &item.ownerUID); err != nil {
+			return nil, err
+		}
+		snapshots = append(snapshots, item)
+	}
+	return snapshots, rows.Err()
+}
+
+// RestoreSession recreates session identity in a new volume without copying
+// previous-volume counters. Event statistics remain local to each volume.
+func (u *UnifiedDB) RestoreSession(ctx context.Context, snapshot UnifiedSessionSnapshot) error {
+	if ctx == nil { ctx = context.Background() }
+	if snapshot.State == "" { snapshot.State = "OPEN" }
+	switch snapshot.State {
+	case "OPEN":
+		if snapshot.EndedAt != 0 { return errors.New("OPEN 会话不能带 ended_at") }
+	case "CLOSED", "INTERRUPTED":
+		if snapshot.EndedAt <= 0 { return errors.New("已结束会话必须带 ended_at") }
+	default:
+		return fmt.Errorf("不支持的会话状态：%q",snapshot.State)
+	}
+	if err := u.ensureSession(ctx,snapshot.Session,snapshot.ownerUID); err != nil { return err }
+	if snapshot.State == "OPEN" { return nil }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	_,err:=u.writer.ExecContext(ctx,`UPDATE sessions SET state=?,ended_at=?
+		WHERE session_uid=?`,snapshot.State,snapshot.EndedAt,snapshot.Session.UID)
+	return err
+}
+
+// InterruptOpenSessions marks sessions left open by a crashed process as interrupted.
+func (u *UnifiedDB) InterruptOpenSessions(ctx context.Context, interruptedAt int64) error {
+	if ctx == nil { ctx = context.Background() }
+	if interruptedAt <= 0 { interruptedAt = time.Now().UTC().UnixMilli() }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	_,err:=u.writer.ExecContext(ctx,`UPDATE sessions SET state='INTERRUPTED',
+		ended_at=COALESCE(ended_at,?) WHERE state='OPEN'`,interruptedAt)
+	return err
+}
+
 func (u *UnifiedDB) EndSession(ctx context.Context, sessionUID string, endedAt int64) error {
 	if ctx == nil { ctx = context.Background() }
 	if strings.TrimSpace(sessionUID) == "" { return errors.New("session_uid 不能为空") }
@@ -272,7 +399,7 @@ func (u *UnifiedDB) EndSession(ctx context.Context, sessionUID string, endedAt i
 	defer u.mu.RUnlock()
 	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
 	result, err := u.writer.ExecContext(ctx,
-		"UPDATE sessions SET ended_at=CASE WHEN ended_at IS NULL OR ended_at<? THEN ? ELSE ended_at END WHERE session_uid=?",
+		"UPDATE sessions SET ended_at=CASE WHEN ended_at IS NULL OR ended_at<? THEN ? ELSE ended_at END, state='CLOSED' WHERE session_uid=?",
 		endedAt, endedAt, sessionUID)
 	if err != nil { return err }
 	affected, err := result.RowsAffected()
@@ -332,6 +459,38 @@ func protocolDisplayMode(protocol string) string {
 
 func (u *UnifiedDB) Path() string { return u.path }
 func (u *UnifiedDB) Profile() DBProfile { return u.profile }
+func (u *UnifiedDB) VolumeID() string { return u.volumeID }
+func (u *UnifiedDB) StoreUID() string { return u.storeUID }
+func (u *UnifiedDB) VolumeSequence() int64 { return u.volumeSeq }
+
+func (u *UnifiedDB) VolumeMetadata(ctx context.Context) (recorder.VolumeMetadata, error) {
+	if ctx == nil { ctx = context.Background() }
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if u.closed || u.readers == nil { return recorder.VolumeMetadata{}, errors.New("SQLite 数据库已关闭") }
+	return recorder.ReadVolumeMetadata(ctx, u.readers)
+}
+
+// Seal prevents further event/session creation after the recorder has drained.
+// It is idempotent for an already sealed volume.
+func (u *UnifiedDB) Seal(ctx context.Context, sealedAt int64) error {
+	if ctx == nil { ctx = context.Background() }
+	if sealedAt <= 0 { sealedAt = time.Now().UTC().UnixMilli() }
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed || u.writer == nil { return errors.New("SQLite 数据库已关闭") }
+	result, err := u.writer.ExecContext(ctx,
+		"UPDATE volume_meta SET state='SEALED', sealed_at=COALESCE(sealed_at, ?) WHERE singleton=1 AND state='ACTIVE'",
+		sealedAt)
+	if err != nil { return fmt.Errorf("封存 SQLite 分卷失败：%w", err) }
+	affected, err := result.RowsAffected()
+	if err != nil { return err }
+	if affected > 0 { return nil }
+	var state string
+	if err := u.writer.QueryRowContext(ctx, "SELECT state FROM volume_meta WHERE singleton=1").Scan(&state); err != nil { return err }
+	if state == "SEALED" { return nil }
+	return fmt.Errorf("不能封存当前状态为 %s 的分卷", state)
+}
 
 func (u *UnifiedDB) SchemaVersion(ctx context.Context) (int, error) {
 	if ctx == nil {

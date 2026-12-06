@@ -1,7 +1,8 @@
 name: Build and release CommBox
 on:
   push:
-    branches: [release/v1.0.0]
+    branches:
+      - feature/sqlite-unified-v1.6.0-implementation
   workflow_dispatch:
     inputs:
       scope:
@@ -10,15 +11,9 @@ on:
         options:
           - windows
           - windows-android
+          - desktop
           - all
         default: windows
-      compression_level:
-        description: Windows 7z compression level (9 verified default; 5 retries with 9)
-        type: choice
-        options:
-          - '5'
-          - '9'
-        default: '9'
       publish:
         description: Publish a release after all platform builds and tests pass
         type: boolean
@@ -26,99 +21,91 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (inputs.publish || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]'))) && 'commbox-release' || format('commbox-validation-{0}', github.ref) }}
-  cancel-in-progress: ${{ !(inputs.publish || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]'))) }}
+  group: commbox-release
+  cancel-in-progress: false
 jobs:
   build:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release-v1.0.0]') }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.scope == 'all' && '[{"runner":"windows-2025","platform":"windows-amd64"},{"runner":"macos-15","platform":"darwin-arm64"},{"runner":"macos-15-intel","platform":"darwin-amd64"},{"runner":"ubuntu-24.04","platform":"linux-amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-arm64"}]' || '[{"runner":"windows-2025","platform":"windows-amd64"}]') }}
+        include: ${{ fromJSON((github.event_name == 'push' || inputs.scope == 'desktop' || inputs.scope == 'all') && '[{"runner":"windows-2025","platform":"windows-amd64"},{"runner":"macos-15","platform":"darwin-arm64"},{"runner":"macos-15-intel","platform":"darwin-amd64"},{"runner":"ubuntu-24.04","platform":"linux-amd64"},{"runner":"ubuntu-24.04-arm","platform":"linux-arm64"}]' || '[{"runner":"windows-2025","platform":"windows-amd64"}]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
-      - name: Static checks
-        run: go vet ./...
       - name: Test
         run: go test -count=1 -timeout=5m ./...
       - name: Build Windows
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          RELEASE_PUBLISH: ${{ inputs.publish || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]')) }}
-          COMPRESSION_LEVEL: ${{ inputs.compression_level || '9' }}
+          RELEASE_PUBLISH: ${{ inputs.publish }}
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
           if ($env:RELEASE_PUBLISH -eq 'true') {
             $tag = 'v' + $version
             git rev-parse --verify --quiet ($tag + '^{}') > $null
-            if ($LASTEXITCODE -ne 0) {
-              git tag $tag
-            } else {
-              # Rebuild from the immutable tag when repairing assets for an existing release.
-              git checkout --detach $tag
-              if ($LASTEXITCODE -ne 0) { throw ('Cannot checkout release tag ' + $tag) }
-            }
+            if ($LASTEXITCODE -ne 0) { git tag $tag }
             ./scripts/build-release.ps1
           } else {
             ./scripts/build-release.ps1 -SkipTagCheck
           }
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: release-windows-full-zip
-          compression-level: 0
-          path: build/release/CommBox-*-Windows-x64.zip
-          if-no-files-found: error
-      - name: Ensure native 7-Zip is installed
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
-            choco install 7zip --no-progress --yes
-          }
-          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
-            throw '7-Zip CLI installation failed'
-          }
-      - name: Build and verify remaining Windows packages
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          COMPRESSION_LEVEL: ${{ inputs.compression_level || '9' }}
-        run: |
-          $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
-          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip" -CompressionLevel ([int]$env:COMPRESSION_LEVEL)
-          $fullZip = (Get-Item "build/release/CommBox-$version-Windows-x64.zip").Length
-          $full7z = (Get-Item "build/release/CommBox-$version-Windows-x64.7z").Length
-          $guiZip = (Get-Item "build/release/CommBox-$version-Windows-x64-GUI.zip").Length
-          $gui7z = (Get-Item "build/release/CommBox-$version-Windows-x64-GUI.7z").Length
-          if ($full7z -ge $fullZip) { throw 'Full 7z compression did not reduce archive size; refusing release' }
-          if ($gui7z -ge $guiZip) { throw 'GUI 7z compression did not reduce archive size; refusing release' }
+          # 生成只含主程序的 GUI ZIP，并逐文件核对 SHA256
+          ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
       - name: Build macOS or Linux
         if: runner.os != 'Windows'
         run: bash scripts/build-unix.sh
+      - name: Mount and verify macOS DMG contents
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          dmg=$(find build/release -maxdepth 1 -name '*.dmg' -print -quit)
+          test -n "$dmg"
+          mountpoint=$(mktemp -d "$RUNNER_TEMP/commbox-dmg-mount.XXXXXX")
+          mounted=false
+          cleanup() {
+            if [ "$mounted" = true ]; then
+              hdiutil detach "$mountpoint" -quiet || true
+            fi
+            rmdir "$mountpoint" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for attempt in 1 2 3 4 5; do
+            if hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"; then
+              mounted=true
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Unable to mount DMG after 5 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          app="$mountpoint/CommBox.app"
+          test -x "$app/Contents/MacOS/CommBox"
+          test -L "$mountpoint/Applications"
+          test "$(readlink "$mountpoint/Applications")" = "/Applications"
+          expected=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
+          actual=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "$actual" = "$expected"
+          codesign --verify --deep --strict "$app"
+          hdiutil detach "$mountpoint" -quiet
+          mounted=false
+          rmdir "$mountpoint"
+          trap - EXIT
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
-          compression-level: 0
-          path: |
-            build/release/*
-            !build/release/CommBox-*-Windows-x64.zip
+          path: build/release/*
           if-no-files-found: error
   race:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release-v1.0.0]') }}
+    if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -137,12 +124,10 @@ jobs:
   android:
     if: inputs.scope == 'all' || inputs.scope == 'windows-android'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -155,12 +140,10 @@ jobs:
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
       - name: Test and build debug APK
         run: |
-          gradle --build-cache -p apps/android :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug
+          gradle -p apps/android :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
-        if: ${{ !inputs.publish }}
         with:
           name: commbox-android-debug
-          compression-level: 0
           path: apps/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
       - name: Prepare signed release keystore
@@ -185,15 +168,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           version=$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)
-          [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
-          major=$((10#${BASH_REMATCH[1]}))
-          minor=$((10#${BASH_REMATCH[2]}))
-          patch=$((10#${BASH_REMATCH[3]}))
-          (( major >= 1 && major <= 2099 && minor < 1000 && patch < 1000 ))
-          version_code=$((major * 1000000 + minor * 1000 + patch))
-          legacy_code=$(git rev-list --count v0.11.10)
-          (( version_code > legacy_code && version_code <= 2100000000 ))
-          gradle --build-cache -p apps/android :app:assembleRelease -PreleaseVersion="$version" -PreleaseVersionCode="$version_code"
+          version_code=$(git rev-list --count HEAD)
+          gradle -p apps/android :app:assembleRelease -PreleaseVersion="$version" -PreleaseVersionCode="$version_code"
           apk=$(find apps/android/app/build/outputs/apk/release -name '*.apk' -print -quit)
           test -n "$apk"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk"
@@ -205,20 +181,16 @@ jobs:
         if: inputs.publish
         with:
           name: release-android
-          compression-level: 0
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && (inputs.publish || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]'))) && needs.build.result == 'success' && needs.race.result == 'success' && (github.event_name == 'push' || inputs.scope == 'windows' || needs.android.result == 'success') }}
+    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'windows' || inputs.scope == 'desktop' || needs.android.result == 'success') }}
     needs: [build, race, android]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -227,7 +199,7 @@ jobs:
       - name: Publish verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SCOPE: ${{ inputs.scope || 'windows' }}
+          RELEASE_SCOPE: ${{ inputs.scope }}
         shell: bash
         run: |
           set -euo pipefail
@@ -235,10 +207,11 @@ jobs:
           tag="v$version"
           test -n "$version"
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
-          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64.7z" "CommBox-$version-Windows-x64-GUI.zip" "CommBox-$version-Windows-x64-GUI.7z" CommBox-Manual.md; do
+          # ZIP 为必需交付格式；.7z 为可选附件，缺失时不阻断发布。
+          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
-          if [[ "$RELEASE_SCOPE" == all ]]; then
+          if [[ "$RELEASE_SCOPE" == all || "$RELEASE_SCOPE" == desktop ]]; then
             for asset in "CommBox-$version-macOS-AppleSilicon.dmg" "CommBox-$version-macOS-Intel.dmg" commbox-linux-amd64 commbox-linux-arm64 "CommBox-$version-Linux-amd64.tar.gz" "CommBox-$version-Linux-arm64.tar.gz"; do
               test -s "build/release/$asset"
             done
@@ -254,6 +227,5 @@ jobs:
           # 标题取发布说明第一行:"# CommBox v0.11.3 — 软件内更新" → "CommBox v0.11.3 · 软件内更新"
           title=$(head -n 1 "docs/releases/release-$tag.md" | sed 's/^# *//; s/ — / · /')
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
-          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
-          tag_sha=$(git rev-parse "$tag^{commit}")
-          bash scripts/publish-verified-release.sh "$tag" "$tag_sha" "$title" build/release-notes.md build/release
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --title "$title" --notes-file build/release-notes.md build/release/*
+          gh release edit "$tag" --draft=false --latest

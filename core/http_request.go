@@ -286,14 +286,43 @@ func (e *Engine) DoHTTPRequest(ctx context.Context, spec HTTPRequestSpec) (HTTPR
 		// 每次请求临时克隆的连接池不会被复用,用完就关,不让空闲连接挂到超时。
 		defer transport.CloseIdleConnections()
 	}
+	requestID, idErr := newUnifiedEventUID()
+	if idErr != nil { return HTTPResponseResult{}, fmt.Errorf("生成 HTTP 请求关联 ID 失败：%w", idErr) }
+
+	// Capture the exact executable request, including the resolved headers and body.
+	var requestCapture bytes.Buffer
+	fmt.Fprintf(&requestCapture, "%s %s\n", req.Method, req.URL.String())
+	_ = req.Header.Write(&requestCapture)
+	if len(body) > 0 {
+		requestCapture.WriteString("\n")
+		requestCapture.Write(body)
+	}
+	requestBytes := requestCapture.Bytes()
+	requestTruncated := len(requestBytes) > 4<<20
+	if requestTruncated {
+		requestBytes = requestBytes[:4<<20]
+	}
+	requestSource := "HTTP_REQUEST"
+	if requestTruncated { requestSource += " (capture truncated)" }
+	requestPacket := e.newPacket("TX", "HTTP", "", req.URL.String(), requestSource, "http", requestBytes)
+	requestPacket.EventType = "HTTP_REQUEST"
+	requestPacket.RequestID = requestID
+	e.storeSentPacket(requestPacket)
+
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		failed := e.newPacket("EVENT", "HTTP", "", req.URL.String(), "HTTP 请求失败", "http", []byte(err.Error()))
+		failed.EventType, failed.Status, failed.RequestID = "ERROR", "ERROR", requestID
+		e.recordPacket(failed)
 		return HTTPResponseResult{}, err
 	}
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(httpMaxResponseBody)+1))
 	if readErr != nil {
+		failed := e.newPacket("EVENT", "HTTP", "", resp.Request.URL.String(), "HTTP 响应读取失败", "http", []byte(readErr.Error()))
+		failed.EventType, failed.Status, failed.RequestID = "ERROR", "ERROR", requestID
+		e.recordPacket(failed)
 		return HTTPResponseResult{}, readErr
 	}
 	truncated := len(raw) > httpMaxResponseBody
@@ -303,5 +332,40 @@ func (e *Engine) DoHTTPRequest(ctx context.Context, spec HTTPRequestSpec) (HTTPR
 	} else {
 		pretty = prettyJSON(resp.Header.Get("Content-Type"), raw) // 截断的 JSON 本就无法格式化
 	}
-	return HTTPResponseResult{StatusCode: resp.StatusCode, Status: resp.Status, Headers: resp.Header.Clone(), RawBody: raw, PrettyBody: pretty, Duration: time.Since(start), ByteSize: int64(len(raw)), URL: resp.Request.URL.String(), Truncated: truncated}, nil
+	duration := time.Since(start)
+	var responseCapture bytes.Buffer
+	fmt.Fprintf(&responseCapture, "%s %s\n", resp.Proto, resp.Status)
+	_ = resp.Header.Write(&responseCapture)
+	responseCapture.WriteString("\n")
+	responseCapture.Write(raw)
+	responseBytes := responseCapture.Bytes()
+	captureTruncated := truncated
+	if len(responseBytes) > 4<<20 {
+		responseBytes = responseBytes[:4<<20]
+		captureTruncated = true
+	}
+	rttUS := duration.Microseconds()
+	responsePacket := e.newPacket("RX", "HTTP", "", resp.Request.URL.String(), "HTTP_RESPONSE", "http", responseBytes)
+	responsePacket.EventType = "HTTP_RESPONSE"
+	responsePacket.RequestID = requestID
+	responsePacket.RTTUS = &rttUS
+	if resp.StatusCode >= 400 { responsePacket.Status = "ERROR" }
+	if captureTruncated {
+		responsePacket.Source = "HTTP_RESPONSE (capture truncated)"
+	}
+	var display strings.Builder
+	fmt.Fprintf(&display, "%s %s  (耗时 %s, %d 字节)\n", resp.Proto, resp.Status, duration.Round(time.Millisecond), len(raw))
+	_ = resp.Header.Write(&display)
+	display.WriteString("\n")
+	if len(pretty) > 0 {
+		display.Write(pretty)
+	} else {
+		display.Write(raw)
+	}
+	if truncated {
+		display.WriteString("\n…(正文过大,只显示前面部分)")
+	}
+	e.receivePacketWithDisplay(responsePacket.epoch, responsePacket, "HTTP "+resp.Request.URL.String(), []byte(display.String()))
+
+	return HTTPResponseResult{StatusCode: resp.StatusCode, Status: resp.Status, Headers: resp.Header.Clone(), RawBody: raw, PrettyBody: pretty, Duration: duration, ByteSize: int64(len(raw)), URL: resp.Request.URL.String(), Truncated: truncated}, nil
 }

@@ -67,7 +67,7 @@ type Engine struct {
 	serialEndpoint    string
 	serialWrite       sync.Mutex
 	networkWrite      sync.Mutex
-	store             *Store
+	store             *EngineStore
 	onData            func(string, []byte)
 	onPacket          func(Packet)
 	onLog             func(string)
@@ -225,7 +225,7 @@ func (e *Engine) storeSentPacket(packet Packet) {
 }
 
 func New(dataDir string, onData func(string, []byte), onLog func(string)) (*Engine, error) {
-	store, err := OpenStore(dataDir)
+	store, err := OpenEngineStore(dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +278,7 @@ func (e *Engine) RecentSessions(limit int) ([]SessionInfo, error) {
 
 func (e *Engine) DataDir() string { return e.store.Dir() }
 
+
 func normalizeHTTPURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -309,7 +310,10 @@ func (e *Engine) connectHTTP(cfg Config) error {
 	}
 	e.Unlock()
 	if err := e.store.StartSession(string(cfg.Mode), url, ""); err != nil {
-		e.emitLog("SQLite 会话写入失败: " + err.Error())
+		e.Lock()
+		e.httpURL, e.httpClient = "", nil
+		e.Unlock()
+		return fmt.Errorf("SQLite 会话创建失败: %w", err)
 	}
 	atomic.StoreInt64(&e.startedAt, time.Now().UnixNano())
 	atomic.StoreInt32(&e.state, int32(StateConnected))
@@ -476,29 +480,8 @@ func (e *Engine) httpCURL(command string) error {
 		return fmt.Errorf("cURL 解析失败: %w", err)
 	}
 	e.emitLog("HTTP cURL " + spec.URL)
-	e.storeSent([]byte(command))
-	res, err := e.DoHTTPRequest(context.Background(), spec)
-	if err != nil {
-		return err
-	}
-	body := res.PrettyBody
-	if len(body) == 0 {
-		body = res.RawBody
-	}
-	truncated := res.Truncated
-	if len(body) > 4<<20 {
-		body, truncated = body[:4<<20], true
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "HTTP %s  (耗时 %s, %d 字节)\n", res.Status, res.Duration.Round(time.Millisecond), res.ByteSize)
-	_ = res.Headers.Write(&b)
-	b.WriteString("\n")
-	b.Write(body)
-	if truncated {
-		b.WriteString("\n…(正文过大,只显示前面部分)")
-	}
-	e.receive("HTTP "+res.URL, []byte(b.String()))
-	return nil
+	_, err = e.DoHTTPRequest(context.Background(), spec)
+	return err
 }
 
 func (e *Engine) Connect(cfg Config) (connectErr error) {
@@ -625,7 +608,9 @@ func (e *Engine) Connect(cfg Config) (connectErr error) {
 		e.emitLog(note)
 	}
 	if err := e.store.StartSession(string(cfg.Mode), endpoint, parameters); err != nil {
-		e.emitLog("SQLite 会话写入失败: " + err.Error())
+		atomic.StoreInt32(&e.state, int32(StateDisconnected))
+		e.Disconnect()
+		return fmt.Errorf("SQLite 会话创建失败: %w", err)
 	}
 	atomic.StoreInt64(&e.startedAt, time.Now().UnixNano())
 	atomic.StoreInt32(&e.state, int32(StateConnected))
@@ -722,7 +707,9 @@ func (e *Engine) Disconnect() {
 func (e *Engine) Close() {
 	e.Disconnect()
 	e.removeAllVirtualSerials()
-	e.store.Close()
+	if err := e.store.Close(); err != nil {
+		e.emitLog("SQLite Recorder 关闭异常: " + err.Error())
+	}
 }
 
 func ParseData(input string, asHex bool, eol string) ([]byte, error) {
@@ -1005,6 +992,12 @@ func (e *Engine) receive(source string, data []byte) {
 }
 
 func (e *Engine) receivePacket(epoch uint64, packet Packet) {
+	e.receivePacketWithDisplay(epoch, packet, packet.Source, packet.Data)
+}
+
+// receivePacketWithDisplay stores the immutable raw event while allowing the
+// monitor/log callback to receive a formatted representation of the same response.
+func (e *Engine) receivePacketWithDisplay(epoch uint64, packet Packet, displaySource string, displayData []byte) {
 	packet.epoch = epoch
 	packet.SessionKey = fmt.Sprintf("%s-%d", e.idPrefix, epoch)
 	e.Lock()
@@ -1020,7 +1013,7 @@ func (e *Engine) receivePacket(epoch uint64, packet Packet) {
 		e.emitLog("SQLite 写入失败: " + err.Error())
 	}
 	if onData != nil {
-		onData(packet.Source, append([]byte(nil), packet.Data...))
+		onData(displaySource, append([]byte(nil), displayData...))
 	}
 }
 
@@ -1045,7 +1038,10 @@ func (e *Engine) emitPacket(packet Packet) error {
 	}
 	stored := packet
 	stored.Data = append([]byte(nil), packet.Data...)
-	err := e.store.Record(stored)
+	var err error
+	if e.store != nil {
+		err = e.store.Record(stored)
+	}
 	e.Lock()
 	fn := e.onPacket
 	e.Unlock()

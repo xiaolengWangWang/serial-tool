@@ -20,13 +20,16 @@ import (
 const DefaultArchiveRestoreLimit int64 = 1 << 30
 
 type ArchiveManifest struct {
-	FormatVersion int    `json:"format_version"`
-	Compression   string `json:"compression"`
-	SourceSHA256  string `json:"source_sha256"`
-	ArchiveSHA256 string `json:"archive_sha256"`
-	SourceBytes   int64  `json:"source_bytes"`
-	CreatedAt     int64  `json:"created_at"`
-	SchemaVersion int    `json:"schema_version"`
+	FormatVersion  int    `json:"format_version"`
+	Compression    string `json:"compression"`
+	StoreUID       string `json:"store_uid"`
+	VolumeID       string `json:"volume_id"`
+	VolumeSequence int64  `json:"volume_sequence"`
+	SourceSHA256   string `json:"source_sha256"`
+	ArchiveSHA256  string `json:"archive_sha256"`
+	SourceBytes    int64  `json:"source_bytes"`
+	CreatedAt      int64  `json:"created_at"`
+	SchemaVersion  int    `json:"schema_version"`
 }
 
 func hashFile(path string) (string,int64,error) {
@@ -49,67 +52,214 @@ func copyWithContext(ctx context.Context,dst io.Writer,src io.Reader)(int64,erro
 // ArchiveSQLiteVolume creates a gzip archive only after a successful WAL TRUNCATE
 // checkpoint. It verifies the compressed checksum and decompressed source checksum
 // before atomically publishing the archive and its manifest. The source is never deleted.
-func ArchiveSQLiteVolume(ctx context.Context,sourcePath,archivePath string)(ArchiveManifest,error) {
-	if ctx==nil{ctx=context.Background()}
-	source,err:=filepath.Abs(sourcePath);if err!=nil{return ArchiveManifest{},err}
-	archive,err:=filepath.Abs(archivePath);if err!=nil{return ArchiveManifest{},err}
-	if source==archive{return ArchiveManifest{},errors.New("归档路径不能与源数据库相同")}
-	info,err:=os.Lstat(source);if err!=nil{return ArchiveManifest{},err}
-	if !info.Mode().IsRegular(){return ArchiveManifest{},errors.New("归档源必须是普通文件")}
-	if _,err:=os.Lstat(archive);err==nil{return ArchiveManifest{},errors.New("归档目标已存在")}else if !os.IsNotExist(err){return ArchiveManifest{},err}
-	if _,err:=os.Lstat(archive+".manifest.json");err==nil{return ArchiveManifest{},errors.New("归档清单目标已存在")}else if !os.IsNotExist(err){return ArchiveManifest{},err}
-	if err:=os.MkdirAll(filepath.Dir(archive),0o755);err!=nil{return ArchiveManifest{},err}
+func ArchiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string) (ArchiveManifest, error) {
+	return archiveSQLiteVolume(ctx, sourcePath, archivePath, false)
+}
 
-	db,err:=sql.Open("sqlite",unifiedSQLiteURI(source,"rw",true));if err!=nil{return ArchiveManifest{},err}
-	db.SetMaxOpenConns(1);db.SetMaxIdleConns(1)
+func archiveSQLiteVolume(ctx context.Context, sourcePath, archivePath string, recoverManifest bool) (ArchiveManifest, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	source, err := filepath.Abs(sourcePath)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	archive, err := filepath.Abs(archivePath)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	if source == archive {
+		return ArchiveManifest{}, errors.New("归档路径不能与源数据库相同")
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return ArchiveManifest{}, errors.New("归档源必须是普通文件")
+	}
+	var archiveExists bool
+	if info, err := os.Lstat(archive); err == nil {
+		if !recoverManifest || !info.Mode().IsRegular() {
+			return ArchiveManifest{}, errors.New("归档目标已存在")
+		}
+		archiveExists = true
+	} else if !os.IsNotExist(err) {
+		return ArchiveManifest{}, err
+	}
+	if _, err := os.Lstat(archive + ".manifest.json"); err == nil {
+		return ArchiveManifest{}, errors.New("归档清单目标已存在")
+	} else if !os.IsNotExist(err) {
+		return ArchiveManifest{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(archive), 0o755); err != nil {
+		return ArchiveManifest{}, err
+	}
+
+	db, err := sql.Open("sqlite", unifiedSQLiteURI(source, "rw", true))
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	defer db.Close()
-	pingCtx,cancel:=context.WithTimeout(ctx,5*time.Second);err=db.PingContext(pingCtx);cancel()
-	if err!=nil{return ArchiveManifest{},fmt.Errorf("打开归档源失败：%w",err)}
-	kind,version,err:=recorder.DetectSchema(ctx,db)
-	if err!=nil{return ArchiveManifest{},err}
-	if kind!=recorder.SchemaUnified||version!=UnifiedSchemaVersion{return ArchiveManifest{},fmt.Errorf("归档源不是受支持的 v1.6 数据库：%s v%d",kind,version)}
-	var busy,logFrames,checkpointed int
-	if err:=db.QueryRowContext(ctx,"PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy,&logFrames,&checkpointed);err!=nil{return ArchiveManifest{},fmt.Errorf("WAL checkpoint 失败：%w",err)}
-	if busy!=0||(logFrames>=0&&checkpointed<logFrames){return ArchiveManifest{},fmt.Errorf("WAL checkpoint 未完成：busy=%d log=%d checkpointed=%d",busy,logFrames,checkpointed)}
-	if err:=db.Close();err!=nil{return ArchiveManifest{},fmt.Errorf("关闭归档源连接失败：%w",err)}
-	if walInfo,err:=os.Stat(source+"-wal");err==nil&&walInfo.Size()>0{return ArchiveManifest{},fmt.Errorf("WAL 文件仍有 %d 字节，保留源文件并取消归档",walInfo.Size())}else if err!=nil&&!os.IsNotExist(err){return ArchiveManifest{},err}
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = db.PingContext(pingCtx)
+	cancel()
+	if err != nil {
+		return ArchiveManifest{}, fmt.Errorf("打开归档源失败：%w", err)
+	}
+	kind, version, err := recorder.DetectSchema(ctx, db)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	if kind != recorder.SchemaUnified || version != UnifiedSchemaVersion {
+		return ArchiveManifest{}, fmt.Errorf("归档源不是受支持的 v1.6 事件数据库：%s v%d", kind, version)
+	}
+	volume, err := recorder.ReadVolumeMetadata(ctx, db)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	if volume.State != "SEALED" {
+		return ArchiveManifest{}, fmt.Errorf("只能归档已封存分卷，当前状态：%s", volume.State)
+	}
+	var busy, logFrames, checkpointed int
+	if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return ArchiveManifest{}, fmt.Errorf("WAL checkpoint 失败：%w", err)
+	}
+	if busy != 0 || (logFrames >= 0 && checkpointed < logFrames) {
+		return ArchiveManifest{}, fmt.Errorf("WAL checkpoint 未完成：busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
+	}
+	if err := db.Close(); err != nil {
+		return ArchiveManifest{}, fmt.Errorf("关闭归档源连接失败：%w", err)
+	}
+	if walInfo, err := os.Stat(source + "-wal"); err == nil && walInfo.Size() > 0 {
+		return ArchiveManifest{}, fmt.Errorf("WAL 文件仍有 %d 字节，保留源文件并取消归档", walInfo.Size())
+	} else if err != nil && !os.IsNotExist(err) {
+		return ArchiveManifest{}, err
+	}
 
-	temp,err:=os.CreateTemp(filepath.Dir(archive),".sqlite-archive-*.tmp");if err!=nil{return ArchiveManifest{},err}
-	tempPath:=temp.Name();defer os.Remove(tempPath)
-	gz,err:=gzip.NewWriterLevel(temp,gzip.DefaultCompression);if err!=nil{temp.Close();return ArchiveManifest{},err}
-	src,err:=os.Open(source);if err!=nil{gz.Close();temp.Close();return ArchiveManifest{},err}
-	sourceHash:=sha256.New()
-	size,copyErr:=copyWithContext(ctx,io.MultiWriter(gz,sourceHash),src)
-	srcCloseErr:=src.Close()
-	gzipErr:=gz.Close()
-	if copyErr!=nil{temp.Close();return ArchiveManifest{},copyErr}
-	if srcCloseErr!=nil{temp.Close();return ArchiveManifest{},srcCloseErr}
-	if gzipErr!=nil{temp.Close();return ArchiveManifest{},gzipErr}
-	if err:=temp.Sync();err!=nil{temp.Close();return ArchiveManifest{},err}
-	if err:=temp.Close();err!=nil{return ArchiveManifest{},err}
+	var sourceSHA string
+	var size int64
+	tempPath := archive
+	if archiveExists {
+		sourceSHA, size, err = hashFile(source)
+		if err != nil {
+			return ArchiveManifest{}, err
+		}
+	} else {
+		temp, err := os.CreateTemp(filepath.Dir(archive), ".sqlite-archive-*.tmp")
+		if err != nil {
+			return ArchiveManifest{}, err
+		}
+		tempPath = temp.Name()
+		defer os.Remove(tempPath)
+		gz, err := gzip.NewWriterLevel(temp, gzip.DefaultCompression)
+		if err != nil {
+			temp.Close()
+			return ArchiveManifest{}, err
+		}
+		src, err := os.Open(source)
+		if err != nil {
+			gz.Close()
+			temp.Close()
+			return ArchiveManifest{}, err
+		}
+		sourceHash := sha256.New()
+		copied, copyErr := copyWithContext(ctx, io.MultiWriter(gz, sourceHash), src)
+		srcCloseErr := src.Close()
+		gzipErr := gz.Close()
+		if copyErr != nil {
+			temp.Close()
+			return ArchiveManifest{}, copyErr
+		}
+		if srcCloseErr != nil {
+			temp.Close()
+			return ArchiveManifest{}, srcCloseErr
+		}
+		if gzipErr != nil {
+			temp.Close()
+			return ArchiveManifest{}, gzipErr
+		}
+		if err := temp.Sync(); err != nil {
+			temp.Close()
+			return ArchiveManifest{}, err
+		}
+		if err := temp.Close(); err != nil {
+			return ArchiveManifest{}, err
+		}
 
-	sourceSHA:=hex.EncodeToString(sourceHash.Sum(nil))
-	afterSHA,afterSize,err:=hashFile(source)
-	if err!=nil{return ArchiveManifest{},err}
-	if sourceSHA!=afterSHA||size!=afterSize{return ArchiveManifest{},errors.New("归档期间源数据库发生变化，已取消发布")}
-	archiveSHA,_,err:=hashFile(tempPath);if err!=nil{return ArchiveManifest{},err}
-	verifyFile,err:=os.Open(tempPath);if err!=nil{return ArchiveManifest{},err}
-	verifyGzip,err:=gzip.NewReader(verifyFile);if err!=nil{verifyFile.Close();return ArchiveManifest{},err}
-	verifyHash:=sha256.New();verifySize,verifyErr:=io.Copy(verifyHash,verifyGzip)
-	closeGzipErr:=verifyGzip.Close();closeFileErr:=verifyFile.Close()
-	if verifyErr!=nil{return ArchiveManifest{},verifyErr};if closeGzipErr!=nil{return ArchiveManifest{},closeGzipErr};if closeFileErr!=nil{return ArchiveManifest{},closeFileErr}
-	if verifySize!=size||hex.EncodeToString(verifyHash.Sum(nil))!=sourceSHA{return ArchiveManifest{},errors.New("gzip 解压校验与源数据库不一致")}
+		sourceSHA, size, err = hashFile(source)
+		if err != nil {
+			return ArchiveManifest{}, err
+		}
+		if sourceSHA != hex.EncodeToString(sourceHash.Sum(nil)) || size != copied {
+			return ArchiveManifest{}, errors.New("归档期间源数据库发生变化，已取消发布")
+		}
+	}
+	archiveSHA, _, err := hashFile(tempPath)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	verifyFile, err := os.Open(tempPath)
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	verifyGzip, err := gzip.NewReader(verifyFile)
+	if err != nil {
+		verifyFile.Close()
+		return ArchiveManifest{}, err
+	}
+	verifyHash := sha256.New()
+	verifySize, verifyErr := copyWithContext(ctx, verifyHash, io.LimitReader(verifyGzip, size+1))
+	if err := errors.Join(verifyErr, verifyGzip.Close(), verifyFile.Close()); err != nil {
+		return ArchiveManifest{}, err
+	}
+	if verifySize != size || hex.EncodeToString(verifyHash.Sum(nil)) != sourceSHA {
+		return ArchiveManifest{}, errors.New("gzip 解压校验与源数据库不一致")
+	}
 
-	manifest:=ArchiveManifest{FormatVersion:1,Compression:"gzip",SourceSHA256:sourceSHA,ArchiveSHA256:archiveSHA,SourceBytes:size,CreatedAt:time.Now().UTC().UnixMilli(),SchemaVersion:version}
-	manifestBytes,err:=json.MarshalIndent(manifest,"","  ");if err!=nil{return ArchiveManifest{},err}
-	manifestTemp,err:=os.CreateTemp(filepath.Dir(archive),".sqlite-manifest-*.tmp");if err!=nil{return ArchiveManifest{},err}
-	manifestTempPath:=manifestTemp.Name();defer os.Remove(manifestTempPath)
-	if _,err:=manifestTemp.Write(manifestBytes);err!=nil{manifestTemp.Close();return ArchiveManifest{},err}
-	if err:=manifestTemp.Sync();err!=nil{manifestTemp.Close();return ArchiveManifest{},err}
-	if err:=manifestTemp.Close();err!=nil{return ArchiveManifest{},err}
-	if err:=os.Rename(tempPath,archive);err!=nil{return ArchiveManifest{},err}
-	if err:=os.Rename(manifestTempPath,archive+".manifest.json");err!=nil{_ = os.Remove(archive);return ArchiveManifest{},err}
-	return manifest,nil
+	manifest := ArchiveManifest{
+		FormatVersion: 2, Compression: "gzip", StoreUID: volume.StoreUID,
+		VolumeID: volume.VolumeID, VolumeSequence: volume.Sequence,
+		SourceSHA256: sourceSHA, ArchiveSHA256: archiveSHA, SourceBytes: size,
+		CreatedAt: time.Now().UTC().UnixMilli(), SchemaVersion: version,
+	}
+	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	manifestTemp, err := os.CreateTemp(filepath.Dir(archive), ".sqlite-manifest-*.tmp")
+	if err != nil {
+		return ArchiveManifest{}, err
+	}
+	manifestTempPath := manifestTemp.Name()
+	defer os.Remove(manifestTempPath)
+	if _, err := manifestTemp.Write(manifestBytes); err != nil {
+		manifestTemp.Close()
+		return ArchiveManifest{}, err
+	}
+	if err := manifestTemp.Sync(); err != nil {
+		manifestTemp.Close()
+		return ArchiveManifest{}, err
+	}
+	if err := manifestTemp.Close(); err != nil {
+		return ArchiveManifest{}, err
+	}
+	if !archiveExists {
+		if err := os.Rename(tempPath, archive); err != nil {
+			return ArchiveManifest{}, err
+		}
+	}
+	if err := os.Rename(manifestTempPath, archive+".manifest.json"); err != nil {
+		// Managed archive retries can verify an already published gzip
+		// and reconstruct the manifest.
+		if !recoverManifest {
+			_ = os.Remove(archive)
+		}
+		return ArchiveManifest{}, err
+	}
+	return manifest, nil
 }
 
 // RestoreSQLiteArchive verifies the sidecar manifest, compressed checksum, decompressed
@@ -126,7 +276,10 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	manifestBytes,err:=os.ReadFile(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
 	var manifest ArchiveManifest
 	if err:=json.Unmarshal(manifestBytes,&manifest);err!=nil{return ArchiveManifest{},err}
-	if manifest.FormatVersion!=1||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion{return ArchiveManifest{},errors.New("不支持的归档清单版本或压缩格式")}
+	if manifest.FormatVersion!=2||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion||
+		manifest.StoreUID==""||manifest.VolumeID==""||manifest.VolumeSequence<1 {
+		return ArchiveManifest{},errors.New("不支持的归档清单版本、分卷身份或压缩格式")
+	}
 	archiveSHA,_,err:=hashFile(archive);if err!=nil{return ArchiveManifest{},err}
 	if archiveSHA!=manifest.ArchiveSHA256{return ArchiveManifest{},errors.New("归档文件 SHA-256 校验失败")}
 	if err:=os.MkdirAll(filepath.Dir(target),0o755);err!=nil{return ArchiveManifest{},err}
@@ -153,6 +306,12 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	kind,version,err:=recorder.DetectSchema(ctx,check)
 	if err!=nil{check.Close();return ArchiveManifest{},err}
 	if kind!=recorder.SchemaUnified||version!=manifest.SchemaVersion{check.Close();return ArchiveManifest{},errors.New("恢复数据库 schema 与归档清单不一致")}
+	volume,err:=recorder.ReadVolumeMetadata(ctx,check)
+	if err!=nil{check.Close();return ArchiveManifest{},err}
+	if volume.StoreUID!=manifest.StoreUID||volume.VolumeID!=manifest.VolumeID||volume.Sequence!=manifest.VolumeSequence||volume.State!="SEALED" {
+		check.Close()
+		return ArchiveManifest{},errors.New("恢复数据库分卷身份与归档清单不一致")
+	}
 	if err:=check.Close();err!=nil{return ArchiveManifest{},err}
 	if err:=os.Chmod(tempPath,0o600);err!=nil{return ArchiveManifest{},err}
 	if err:=os.Rename(tempPath,target);err!=nil{return ArchiveManifest{},err}

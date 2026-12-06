@@ -60,3 +60,14 @@ func TestQueryEventsCursorFiltersTimeAndDirection(t *testing.T) {
 	if err!=nil{t.Fatal(err)}
 	if len(got)!=2||got[0].CreatedAt!=base+20{t.Fatalf("filtered events=%+v",got)}
 }
+
+func TestQueryEventsErrorsOnlyExcludesInformationalEvents(t *testing.T) {
+	db:=openTestUnifiedDB(t,filepath.Join(t.TempDir(),"errors-only.sqlite3"))
+	info:=sampleUnifiedEvent(1);info.EventUID="info-event";info.Direction="SYS";info.EventType="DISCONNECT";info.Status="INFO";info.Summary="peer closed connection"
+	ok:=sampleUnifiedEvent(2);ok.EventUID="success-event";ok.Status="SUCCESS"
+	failed:=sampleUnifiedEvent(3);failed.EventUID="failed-event";failed.Status="ERROR"
+	if err:=db.InsertEventsBatch(context.Background(),[]UnifiedEvent{info,ok,failed});err!=nil{t.Fatal(err)}
+	got,_,err:=db.QueryEventsCursor(context.Background(),EventFilter{ErrorsOnly:true,Limit:10})
+	if err!=nil{t.Fatal(err)}
+	if len(got)!=1||got[0].EventUID!="failed-event"{t.Fatalf("ErrorsOnly returned %+v",got)}
+}

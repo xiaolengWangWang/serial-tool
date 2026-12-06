@@ -66,7 +66,7 @@ jobs:
           version=${RELEASE_TAG#v}
           test "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)" = "$version"
           cp docs/CommBox使用手册.md build/release/CommBox-Manual.md
-          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64.7z" "CommBox-$version-Windows-x64-GUI.zip" "CommBox-$version-Windows-x64-GUI.7z" CommBox-Manual.md; do
+          for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
           if [[ "$RELEASE_SCOPE" == all ]]; then

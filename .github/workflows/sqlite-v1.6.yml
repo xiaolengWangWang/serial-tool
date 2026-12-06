@@ -4,8 +4,10 @@ on:
   push:
     branches:
       - feature/sqlite-unified-v1.6.0-implementation
+      - feature/sqlite-v1.6.0-multiprocess-v3
   pull_request:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -14,6 +16,7 @@ permissions:
 jobs:
   linux-race:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -29,8 +32,61 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+  linux-throughput:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Unified Recorder and SQLite diagnostic benchmarks
+        run: >-
+          go test -run '^$'
+          -bench 'BenchmarkUnified(RecorderEnqueue|DBInsertEventsBatch|RecorderCommitThroughput)$'
+          -benchtime=10s -count=5 ./core
+      - name: Benchmark process-local event UID generation
+        run: go test -run '^$' -bench '^BenchmarkUnifiedEventUID$' -benchtime=3s -count=3 ./core
+      - name: Benchmark concurrent event UID allocation
+        run: go test -run '^$' -bench '^BenchmarkUnifiedEventUIDParallel$' -benchtime=3s -count=3 -cpu=1,4,16 ./core
+      - name: Profile end-to-end Recorder CPU and allocations
+        run: |
+          GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkUnifiedRecorderCommitThroughput$' -benchtime=20s -cpu=4 -cpuprofile="$RUNNER_TEMP/recorder.cpu" -memprofile="$RUNNER_TEMP/recorder.mem" ./core
+          echo '--- CPU profile: top 30 ---'
+          go tool pprof -top -nodecount=30 "$RUNNER_TEMP/recorder.cpu"
+          echo '--- Allocation profile: top 20 by alloc_space ---'
+          go tool pprof -top -alloc_space -nodecount=20 "$RUNNER_TEMP/recorder.mem"
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify unified SQLite driver
+        run: grep -F 'modernc.org/sqlite v1.60.1' go.mod
+      - name: Verify Go module graph
+        run: go mod tidy -diff
+      - name: Go tests with race detector
+        run: go test -race -count=1 -timeout=10m ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Build macOS desktop bridge
+        run: go build -o "$RUNNER_TEMP/CommBox" ./apps/macos
+      - name: macOS GUI layout smoke test
+        run: |
+          mkdir -p "$RUNNER_TEMP/commbox-layout" "$RUNNER_TEMP/commbox-data"
+          COMMBOX_DATA_DIR="$RUNNER_TEMP/commbox-data" \
+          COMMBOX_LAYOUT_CHECK_DIR="$RUNNER_TEMP/commbox-layout" \
+          go run ./apps/macos
+
   windows:
     runs-on: windows-2025
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6

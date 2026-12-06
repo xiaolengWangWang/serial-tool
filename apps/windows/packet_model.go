@@ -175,4 +175,3 @@ func (m *packetTableModel) clear() {
 	m.pending = false
 	m.PublishRowsReset()
 }
-

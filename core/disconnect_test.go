@@ -1,6 +1,7 @@
 package core
 
 import (
+	"database/sql"
 	"errors"
 	"io"
 	"net"
@@ -262,16 +263,20 @@ func TestStaleTCPDisconnectEventCannotEnterReplacementSession(t *testing.T) {
 	if err := engine.Connect(Config{Mode: ModeTCPClient, Address: listener.Addr().String()}); err != nil {
 		t.Fatal(err)
 	}
-	replacementSession := engine.store.sessionID
+	replacementSession := engine.store.CurrentSessionUID()
 	close(release)
 	assertNoDisconnectEvent(t, engine, replacementSession)
 }
 
-func assertNoDisconnectEvent(t *testing.T, engine *Engine, sessionID int64) {
+func assertNoDisconnectEvent(t *testing.T, engine *Engine, sessionUID string) {
 	t.Helper()
-	time.Sleep(50 * time.Millisecond)
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil { t.Fatal(err) }
+	defer db.Close()
 	var count int
-	if err := engine.store.db.QueryRow(`SELECT COUNT(*) FROM received_data WHERE source='断开' AND session_id=?`, sessionID).Scan(&count); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events e JOIN sessions s ON s.id=e.session_id
+		WHERE e.event_type='DISCONNECT' AND s.session_uid=?`, sessionUID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {

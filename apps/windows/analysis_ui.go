@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func (a *application) openAnalysisCenter() {
 			}
 			snapshot := analysisSelection(raw, indices)
 			w.work(func(context.Context) (string, error) { return analysisPacketReport(snapshot) })
-		}}, PushButton{Text: "分析数据库…", OnClicked: a.openDatabaseAnalysis}}},
+		}}, PushButton{Text: "分析数据库…", OnClicked: a.openDatabaseAnalysis}, PushButton{Text: "导出诊断包…", OnClicked: w.exportDiagnostics}}},
 	}
 	w.open("分析中心", controls)
 }
@@ -105,7 +106,7 @@ func (a *application) openDatabaseAnalysis() {
 		}()
 	}
 	controls := []Widget{
-		Composite{Layout: HBox{Alignment: AlignHNearVCenter}, Children: []Widget{Label{Text: "选择采集数据库（Ctrl / Shift 多选）"}, PushButton{Text: "刷新列表", OnClicked: refresh}, PushButton{Text: "数据目录", OnClicked: a.openDataDir}}},
+		Composite{Layout: HBox{Alignment: AlignHNearVCenter}, Children: []Widget{Label{Text: "选择采集数据库（Ctrl / Shift 多选）"}, PushButton{Text: "刷新列表", OnClicked: refresh}, PushButton{Text: "数据目录", OnClicked: a.openDataDir}, PushButton{Text: "导出诊断包…", OnClicked: w.exportDiagnostics}, PushButton{Text: "恢复失败批次…", OnClicked: w.recoverFailedBatch}}},
 		ListBox{AssignTo: &list, Model: names, MultiSelection: true, MinSize: Size{Height: 90}, MaxSize: Size{Height: 120}},
 		Composite{Layout: Grid{Alignment: AlignHNearVCenter, Columns: 4}, Children: []Widget{
 			Label{Text: "开始 (RFC3339)"}, LineEdit{AssignTo: &from, Text: time.Now().Add(-24 * time.Hour).Format(time.RFC3339)}, Label{Text: "结束 (RFC3339)"}, LineEdit{AssignTo: &to, Text: time.Now().Format(time.RFC3339)},
@@ -220,6 +221,108 @@ func (w *analysisWindow) work(job func(context.Context) (string, error)) {
 			} else {
 				w.chat.status.SetText("本地分析完成 · 未上传数据；启用 AI 后可针对报告提问")
 			}
+		})
+	}()
+}
+
+
+
+func (w *analysisWindow) recoverFailedBatch() {
+	if w.busy || w.chat == nil || w.chat.busy {
+		return
+	}
+	dialog := new(walk.FileDialog)
+	dialog.Title = "选择 CommBox 失败批次文件"
+	dialog.Filter = "失败批次 JSON (*.json)|*.json|所有文件 (*.*)|*.*"
+	dialog.InitialDirPath = w.app.engine.DataDir()
+	ok, err := dialog.ShowOpen(w.dlg)
+	if err != nil {
+		w.fail(err)
+		return
+	}
+	if !ok {
+		return
+	}
+	if filepath.Clean(filepath.Dir(dialog.FilePath)) != filepath.Clean(w.app.engine.DataDir()) {
+		w.fail(errors.New("请选择当前 SQLite 数据目录中的 commbox-failed-batch-*.json 文件"))
+		return
+	}
+	confirm := walk.MsgBox(
+		w.dlg,
+		"确认恢复失败批次",
+		"恢复前会校验完整分卷链，并在所有分卷中核对 event_uid。\n"+
+			"已提交且内容一致的事件会跳过，只补入确认缺失的事件。\n"+
+			"不会盲目重放；原始 sidecar 文件会保留用于审计。\n\n是否继续？",
+		walk.MsgBoxYesNo|walk.MsgBoxIconWarning,
+	)
+	if confirm != walk.DlgCmdYes {
+		return
+	}
+
+	w.busy = true
+	w.run.SetEnabled(false)
+	w.chat.status.SetText("正在校验分卷链并恢复失败批次…")
+	go func(path string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		result, recoverErr := w.app.engine.RecoverFailedBatchSidecar(ctx, path)
+		w.app.mw.Synchronize(func() {
+			if w.dlg.IsDisposed() {
+				return
+			}
+			w.busy = false
+			w.run.SetEnabled(true)
+			if recoverErr != nil {
+				w.chat.status.SetText("失败批次恢复未完成")
+				w.fail(recoverErr)
+				return
+			}
+			w.chat.status.SetText(fmt.Sprintf(
+				"恢复完成：%d 条已核对存在，%d 条已补入；原始 sidecar 已保留",
+				result.AlreadyPresentEvents, result.RecoveredEvents,
+			))
+		})
+	}(dialog.FilePath)
+}
+
+func (w *analysisWindow) exportDiagnostics() {
+	if w.busy || w.chat == nil || w.chat.busy {
+		return
+	}
+	fd := walk.FileDialog{
+		Title: "导出 CommBox 诊断包",
+		Filter: "ZIP 诊断包 (*.zip)|*.zip",
+		FilePath: "CommBox-Diagnostic-" + time.Now().Format("20060102-150405") + ".zip",
+	}
+	ok, err := fd.ShowSave(w.dlg)
+	if err != nil {
+		w.fail(err)
+		return
+	}
+	if !ok {
+		return
+	}
+	w.busy = true
+	w.run.SetEnabled(false)
+	w.chat.status.SetText("正在生成诊断包…")
+	go func() {
+		result, exportErr := w.app.engine.ExportDiagnosticBundle(context.Background(), fd.FilePath)
+		w.app.mw.Synchronize(func() {
+			if w.dlg.IsDisposed() {
+				return
+			}
+			w.busy = false
+			w.run.SetEnabled(true)
+			if exportErr != nil {
+				w.chat.status.SetText("诊断包生成失败")
+				w.fail(exportErr)
+				return
+			}
+			status := fmt.Sprintf("诊断包已导出：%s（%.1f MiB）", result.Path, float64(result.SizeBytes)/(1024*1024))
+			if len(result.Warnings) > 0 {
+				status += fmt.Sprintf("；发现 %d 项诊断警告", len(result.Warnings))
+			}
+			w.chat.status.SetText(status)
 		})
 	}()
 }

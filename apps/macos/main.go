@@ -195,6 +195,43 @@ func GoDatabaseInfo() *C.char {
 	return C.CString(engine.DataDir())
 }
 
+//export GoExportDiagnosticBundle
+func GoExportDiagnosticBundle(destination *C.char) *C.char {
+	if engine == nil {
+		data, _ := json.Marshal(map[string]string{"error":"数据库引擎尚未初始化"})
+		return C.CString(string(data))
+	}
+	result, err := engine.ExportDiagnosticBundle(context.Background(), C.GoString(destination))
+	if err != nil {
+		data, _ := json.Marshal(map[string]string{"error":err.Error()})
+		return C.CString(string(data))
+	}
+	data, _ := json.Marshal(result)
+	return C.CString(string(data))
+}
+
+//export GoRecoverFailedBatchSidecar
+func GoRecoverFailedBatchSidecar(path *C.char) *C.char {
+	result := struct {
+		Result *core.FailedBatchRecoveryResult `json:"result,omitempty"`
+		Error string `json:"error,omitempty"`
+	}{}
+	if engine == nil {
+		result.Error = "数据库引擎尚未初始化"
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		recovered, err := engine.RecoverFailedBatchSidecar(ctx, C.GoString(path))
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			result.Result = &recovered
+		}
+	}
+	data, _ := json.Marshal(result)
+	return C.CString(string(data))
+}
+
 //export GoListAnalysisDatabases
 func GoListAnalysisDatabases() *C.char {
 	result := struct {

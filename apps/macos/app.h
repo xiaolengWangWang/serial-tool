@@ -41,6 +41,8 @@ char *GoNetworkSend(char *text, int hexMode, char *eol);
 char *GoUDPSend(char *text, int hexMode, char *eol);
 void GoSetHexView(int enabled);
 char *GoDatabaseInfo(void);
+char *GoExportDiagnosticBundle(char *destination);
+char *GoRecoverFailedBatchSidecar(char *path);
 // Caller frees returned strings. Run database analysis on a background UI queue.
 char *GoListAnalysisDatabases(void);
 char *GoAnalyzeDatabases(char *filenamesJSON, char *start, char *end, char *direction, int limit);
