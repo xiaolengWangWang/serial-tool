@@ -249,5 +249,7 @@ jobs:
           case "$title" in "CommBox $tag"*) ;; *) echo "发布说明第一行应以 '# CommBox $tag' 开头: $title"; exit 1 ;; esac
           gh release create "$tag" --target "$GITHUB_SHA" --draft --title "$title" --notes-file build/release-notes.md build/release/*
           gh release edit "$tag" --draft=false --latest
-          published=$(gh release view "$tag" --json tagName,isDraft,isPrerelease,isLatest,assets)
-          jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false and .isPrerelease == false and .isLatest == true and ([.assets[].name] | index("SHA256SUMS.txt") != null)' <<< "$published"
+          published=$(gh release view "$tag" --json tagName,isDraft,isPrerelease,assets)
+          jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false and .isPrerelease == false and ([.assets[].name] | index("SHA256SUMS.txt") != null)' <<< "$published"
+          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$latest_tag" = "$tag"
