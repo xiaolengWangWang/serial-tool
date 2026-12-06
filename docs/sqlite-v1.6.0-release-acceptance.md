@@ -3,12 +3,12 @@
 - 记录日期：2026-12-06
 - 仓库：xiaolengWangWang/serial-tool
 - 分支：`feature/sqlite-unified-v1.6.0-implementation`
-- 产品版本：CommBox 0.11.10 / VirtualCOM 当前安装包版本
+- 产品版本：CommBox 1.0.1（当前源码基线；既有 v1.0.1 已发布）/ VirtualCOM 当前安装包版本
 - SQLite 规范：v1.6.0，内部 Schema v2
 - 最新产品代码提交：`b411a527aff57496032a25b03343d84b1127fd5b`
-- 最新完整 SQLite CI：[47613602335 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602335)
-- 最新五平台构建：[47613602337 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47613602337)
-- macOS Race、Go Vet、Bridge 和 GUI layout smoke test：全部通过
+- 最新完整 SQLite CI：[47614483545 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47614483545)
+- 最新五平台构建：[47614483486 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47614483486)
+- macOS Race、Go Vet、Bridge 和 GUI layout smoke test：全部通过（486 项布局组合，0 失败）
 - PR：[#7 SQLite v1.6.0 unified event store](https://github.com/xiaolengWangWang/serial-tool/pull/7)，仍为 Draft
 
 ## 1. SQLite v1.6.0 自动化验收
@@ -183,9 +183,49 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 - 真实串口 loopback：待完成。
 - 小时级多卷现场压力：待完成。
 - 独立代码审查：待完成。
-- 正式 GitHub Release：未创建。
-- 正式 Tag：未创建。
+- SQLite v1.6.0 下一版本 GitHub Release：未创建；既有 v1.0.1 Release 已发布。
+- SQLite v1.6.0 下一版本 Tag：未创建；既有 v1.0.1 Tag 已发布。
 - main 合并：未执行。
 - PR #7：保持 Draft。
 
 所有剩余准入项完成前，不合并 main、不创建正式 Tag、不发布正式版本。
+
+
+## 8. 最新 Run 476144 自动化与产物验收补充
+
+### 生产阈值连续切卷
+
+新增 `TestEngineStoreRepeatedProduction50MiBRotations`，在默认 50 MiB 阈值下连续写入 3 次 52 MiB 载荷，形成 4 个分卷。核对 Session UID 连续性、Volume ID / Previous Volume ID 链、前三卷 gzip 与 manifest、跨卷汇总查询。Windows 全量测试、Linux Race、macOS Race 均通过。Windows 压力测试的 Recorder 空闲等待由 10 秒扩展至 2 分钟，避免较慢 Runner 误报超时；失败时自动关闭 Store，避免 SQLite 文件句柄残留。
+
+### 最新性能复测
+
+Run 47614483545，Intel Xeon 6975P-C，Linux AMD64，Go 1.26.0：
+
+- Recorder 端到端五次：36,673 / 32,734 / 36,649 / 36,686 / 36,676 events/s；中位数 36,673，平均 35,884，最低 32,734。
+- SQLite 100 条批量事务：37,795 / 37,810 / 37,862 / 37,796 / 37,648 events/s；中位数 37,796。
+- UID 单线程：36.09～36.98 ns/op；并发 1 / 4 / 16 CPU 中位数约 38.81 / 70.96 / 107.4 ns/op；均为 32 B/op、1 alloc/op。
+- CPU Profile：SQLite VDBE 累计约 62.91%，B-tree insert 约 22.55%。分配 Profile 中 `driverArgsConnLocked` 约 41.00%，`InsertEventsBatch` 累计约 96.70%，SQLite bind 约 13.98%。
+
+该轮五次端到端样本均超过 10,000 events/s。结合 EPYC 7763、EPYC 9V74 和 Xeon 6975P 的前序五次基准，CI 参考环境已达到目标；现场硬件仍须复测。
+
+### 最新五平台构建产物（CommBox 1.0.1）
+
+Run 47614483486 已完成五平台构建，产物下载后逐项检查：
+
+| 平台 | Artifact ID | Artifact ZIP 大小 |
+|---|---:|---:|
+| Windows x64 | 15973305232 | 23,452,242 bytes |
+| Linux AMD64 | 15973235054 | 7,931,997 bytes |
+| Linux ARM64 | 15973091567 | 7,482,798 bytes |
+| macOS Apple Silicon | 15973011416 | 5,467,735 bytes |
+| macOS Intel | 15972737235 | 5,924,349 bytes |
+
+- 五个外层 Artifact ZIP 全部通过 CRC 检查。
+- Windows 完整 ZIP 与 GUI ZIP 均通过 CRC；完整包 7 项、GUI 包 5 项 SHA-256 全部匹配。
+- Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 和手册；AMD64 在检查环境执行 `-version` 返回 `1.0.1`，ARM64 由原生 Runner 执行版本检查。
+- macOS Intel / Apple Silicon DMG 的 UDIF trailer 均为 `koly`；两个原生 Runner 均通过只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和代码签名检查。
+- 这些是 Actions 验收附件，不是正式 Release。
+
+### 正式版本号阻断项
+
+当前源码常量为 `1.0.1`，但 Git Tag `v1.0.1` 已存在，GitHub Release 也已于 2026-12-05 发布（Windows x64 维护更新）。不能复用既有 Tag / Release。SQLite v1.6.0 正式发版前，必须确认下一个版本号，并同步更新 `core/modes.go`、Windows versioninfo、macOS Info.plist、新版本发布说明和 CI 校验。既有 `docs/releases/release-v1.0.1.md` 是已发布版本的历史说明，不应改写成 SQLite v1.6.0 发布说明。
