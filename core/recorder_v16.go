@@ -37,10 +37,43 @@ type UnifiedEvent struct {
 	MetaJSON     string
 }
 
+var unifiedEventUIDState struct {
+	mu          sync.Mutex
+	initialized bool
+	exhausted   bool
+	next        [16]byte
+}
+
+// newUnifiedEventUID allocates from a process-local 128-bit sequence whose
+// starting point is generated once from crypto/rand. This preserves the
+// existing 32-character hexadecimal UID format while avoiding one OS random
+// syscall per event. A fresh 128-bit random starting point on each process
+// start keeps cross-process collision probability negligible.
 func newUnifiedEventUID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("生成事件 UID 失败：%w", err)
+	unifiedEventUIDState.mu.Lock()
+	defer unifiedEventUIDState.mu.Unlock()
+
+	if unifiedEventUIDState.exhausted {
+		return "", errors.New("事件 UID 计数空间已耗尽")
+	}
+	if !unifiedEventUIDState.initialized {
+		if _, err := rand.Read(unifiedEventUIDState.next[:]); err != nil {
+			return "", fmt.Errorf("初始化事件 UID 随机起点失败：%w", err)
+		}
+		unifiedEventUIDState.initialized = true
+	}
+
+	raw := unifiedEventUIDState.next
+	overflow := true
+	for i := len(unifiedEventUIDState.next) - 1; i >= 0; i-- {
+		unifiedEventUIDState.next[i]++
+		if unifiedEventUIDState.next[i] != 0 {
+			overflow = false
+			break
+		}
+	}
+	if overflow {
+		unifiedEventUIDState.exhausted = true
 	}
 	return hex.EncodeToString(raw[:]), nil
 }
