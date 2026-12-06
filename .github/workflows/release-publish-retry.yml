@@ -12,6 +12,7 @@ on:
         options:
           - windows
           - windows-android
+          - desktop
           - all
         default: windows
       source_run_id:
@@ -58,10 +59,10 @@ jobs:
           jq -e --arg scope "$RELEASE_SCOPE" '
             ([.[] | select(.name == "release" and (.conclusion == "success" or .conclusion == "failure"))] | length) == 1
             and ([.[] | select(.name == "race" and .conclusion == "success")] | length) == 1
-            and ([.[] | select(.name | startswith("build ("))] | length) == (if $scope == "all" then 5 else 1 end)
+            and ([.[] | select(.name | startswith("build ("))] | length) == (if ($scope == "all" or $scope == "desktop") then 5 else 1 end)
             and ([.[] | select(.name | startswith("build (")) | select(.conclusion != "success")] | length) == 0
             and ([.[] | select(.name == "build (windows-2025, windows-amd64)" and .conclusion == "success")] | length) == 1
-            and ([.[] | select(.name == "android" and .conclusion == (if $scope == "windows" then "skipped" else "success" end))] | length) == 1
+            and ([.[] | select(.name == "android" and .conclusion == (if $scope == "all" then "success" else "skipped" end))] | length) == 1
           ' <<< "$jobs"
           version=${RELEASE_TAG#v}
           test "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)" = "$version"
@@ -69,12 +70,12 @@ jobs:
           for asset in "CommBox-$version-Windows-x64.zip" "CommBox-$version-Windows-x64-GUI.zip" CommBox-Manual.md; do
             test -s "build/release/$asset" || { echo "Missing release asset: $asset"; exit 1; }
           done
-          if [[ "$RELEASE_SCOPE" == all ]]; then
+          if [[ "$RELEASE_SCOPE" == all || "$RELEASE_SCOPE" == desktop ]]; then
             for asset in "CommBox-$version-macOS-AppleSilicon.dmg" "CommBox-$version-macOS-Intel.dmg" commbox-linux-amd64 commbox-linux-arm64 "CommBox-$version-Linux-amd64.tar.gz" "CommBox-$version-Linux-arm64.tar.gz"; do
               test -s "build/release/$asset"
             done
           fi
-          if [[ "$RELEASE_SCOPE" != windows ]]; then
+          if [[ "$RELEASE_SCOPE" == all || "$RELEASE_SCOPE" == windows-android ]]; then
             test -s "build/release/CommBox-$version-Android.apk"
           fi
           (cd build/release && sha256sum * > SHA256SUMS.txt)
