@@ -646,3 +646,113 @@ func TestEngineStoreLongRunningMultiVolumeQueryContinuity(t *testing.T) {
 		}
 	}
 }
+
+
+// TestEngineStoreRepeatedProduction50MiBRotations verifies that the real
+// production threshold remains stable across multiple consecutive rotations,
+// with archived source volumes still queryable as one chronological session.
+func TestEngineStoreRepeatedProduction50MiBRotations(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetCaptureKey("production-multivolume-session")
+	if err := store.StartSession(string(ModeTCPClient), "127.0.0.1:5510", "protocol=TCP"); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Now().UTC().Add(2 * time.Second).Truncate(time.Millisecond)
+	const rotations = 3
+	payload := make([]byte, 52<<20)
+	for i := range payload {
+		payload[i] = byte((i*31 + 17) % 251)
+	}
+
+	for i := 0; i < rotations; i++ {
+		if err := store.Record(Packet{
+			ID: fmt.Sprintf("production-multivolume-%02d", i),
+			SessionKey: "production-multivolume-session",
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			Direction: []string{"TX", "RX"}[i%2],
+			Transport: "TCP",
+			Endpoint: "127.0.0.1:5510",
+			Source: []string{"发送", "接收"}[i%2],
+			Data: payload,
+		}); err != nil {
+			t.Fatalf("record production-sized event %d: %v", i, err)
+		}
+		waitEngineStoreRecorderIdle(t, store)
+		waitVolumeSequence(t, store, int64(i+2))
+	}
+
+	store.EndSession()
+	waitEngineStoreRecorderIdle(t, store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := ListAnalysisDatabases(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != rotations+1 {
+		t.Fatalf("production-threshold volume count = %d, want %d: %v", len(names), rotations+1, names)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	paths, err := listUnifiedVolumeFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := make([]unifiedVolumeFile, 0, len(paths))
+	for i, path := range paths {
+		volume, err := readUnifiedVolumeFile(ctx, path)
+		if err != nil {
+			t.Fatalf("read production volume %d: %v", i+1, err)
+		}
+		chain = append(chain, volume)
+		wantState := "SEALED"
+		if i == rotations {
+			wantState = "ACTIVE"
+		}
+		if volume.meta.Sequence != int64(i+1) || volume.meta.State != wantState {
+			t.Fatalf("volume %d sequence/state = %d/%s, want %d/%s",
+				i+1, volume.meta.Sequence, volume.meta.State, i+1, wantState)
+		}
+		if len(volume.sessions) != 1 || volume.sessions[0].Session.UID != "production-multivolume-session" {
+			t.Fatalf("volume %d lost session continuity: %+v", i+1, volume.sessions)
+		}
+		if i < rotations {
+			archive := filepath.Join(dir, "archives", filepath.Base(path)+".gz")
+			deadline := time.Now().Add(60 * time.Second)
+			for {
+				_, archiveErr := os.Stat(archive)
+				_, manifestErr := os.Stat(archive + ".manifest.json")
+				if archiveErr == nil && manifestErr == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("production volume %d archive/manifest missing: archive=%v manifest=%v", i+1, archiveErr, manifestErr)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}
+	if err := validateUnifiedVolumeChain(chain); err != nil {
+		t.Fatalf("production-threshold volume chain invalid: %v", err)
+	}
+
+	start := base.Add(-time.Second).Format(time.RFC3339Nano)
+	end := base.Add(rotations * time.Second).Format(time.RFC3339Nano)
+	report, err := AnalyzeDatabases(dir, names, start, end, "ALL", rotations)
+	if err != nil {
+		t.Fatalf("production-threshold cross-volume query failed: %v", err)
+	}
+	if !strings.Contains(report, "数据库分卷：4 个") ||
+		!strings.Contains(report, "筛选总计：3 条") ||
+		!strings.Contains(report, "Session UID：production-multivolume-session") {
+		t.Fatalf("production-threshold cross-volume report incomplete:\n%s", report)
+	}
+}
