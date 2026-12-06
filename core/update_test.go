@@ -195,7 +195,8 @@ func TestCheckAndDownloadUseUpdateTransport(t *testing.T) {
 	}
 	updateTransport.CloseIdleConnections() // 让下载重新拨号,才能证明它也走这个 Transport
 	before := atomic.LoadInt32(&dials)
-	info := UpdateInfo{AssetURL: srv.URL + "/CommBox-0.9.2-Windows-x64.zip", AssetName: "CommBox-0.9.2-Windows-x64.zip"}
+	sum := sha256.Sum256(payload)
+	info := UpdateInfo{AssetURL: srv.URL + "/CommBox-0.9.2-Windows-x64.zip", AssetName: "CommBox-0.9.2-Windows-x64.zip", SHA256: hex.EncodeToString(sum[:])}
 	if _, err := downloadAsset(context.Background(), info, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +206,14 @@ func TestCheckAndDownloadUseUpdateTransport(t *testing.T) {
 }
 
 // 下载地址来自响应正文,非 GitHub 域名一律不认,避免被异常响应引到别处。
+func TestDownloadRequiresSHA256(t *testing.T) {
+	for _, sum := range []string{"", "invalid", strings.Repeat("z", 64)} {
+		if _, err := downloadAsset(context.Background(), UpdateInfo{SHA256: sum}, t.TempDir(), nil); err == nil {
+			t.Fatalf("应拒绝无效 SHA-256: %q", sum)
+		}
+	}
+}
+
 func TestAllowedDownloadURL(t *testing.T) {
 	ok := []string{
 		"https://github.com/x/y/releases/download/v1/a.zip",
@@ -257,7 +266,7 @@ func TestDownloadUpdateVerifiesChecksum(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := t.TempDir()
-	info := UpdateInfo{AssetURL: srv.URL + "/a.zip", AssetName: "CommBox-0.8.5-Windows-x64.zip", AssetSize: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}
+	info := UpdateInfo{AssetURL: srv.URL + "/a.zip", AssetName: "CommBox-0.8.5-Windows-x64.zip", AssetSize: int64(len(payload)), SHA256: strings.ToUpper(hex.EncodeToString(sum[:]))}
 
 	// httptest 是 http://127.0.0.1,域名白名单必须先拦下来。
 	if _, err := DownloadUpdate(context.Background(), info, dir, nil); err == nil {
