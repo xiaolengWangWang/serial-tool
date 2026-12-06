@@ -45,6 +45,7 @@ type EngineStore struct {
 	rotationErr error
 	lastRotationError error
 	rotationRetryAt time.Time
+	archiveRetryAt time.Time
 	rotationStop chan struct{}
 	rotationLoopDone chan struct{}
 	closed bool
@@ -67,6 +68,7 @@ func OpenEngineStore(dir string) (*EngineStore, error) {
 		sessions: make(map[string]engineSession), background: make(map[int64]engineSession),
 		settings: make(map[string]string), settingsPath: filepath.Join(abs, engineSettingsName),
 		rotationStop: make(chan struct{}), rotationLoopDone: make(chan struct{}),
+		archiveRetryAt: time.Now().Add(2*time.Second),
 	}
 	if err := s.loadSettings(); err != nil {
 		_ = rec.Close(context.Background())

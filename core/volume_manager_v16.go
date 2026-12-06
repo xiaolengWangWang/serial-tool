@@ -128,7 +128,28 @@ func sealOrphanedActiveVolume(ctx context.Context, dir string, volume unifiedVol
 	closeErr:=db.Close()
 	if sealErr!=nil{return sealErr}
 	if closeErr!=nil{return closeErr}
-	return archiveSealedVolume(ctx,dir,volume.path)
+	// Archiving is retried by the store after startup; the sealed source remains usable.
+	_ = archiveSealedVolume(ctx,dir,volume.path)
+	return nil
+}
+
+func cleanupPendingVolumeFiles(dir string) error {
+	paths, err := filepath.Glob(filepath.Join(dir, unifiedVolumePrefix+"*.sqlite3.pending*"))
+	if err != nil { return err }
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			if os.IsNotExist(err) { continue }
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("未发布分卷临时文件不是普通文件：%s", filepath.Base(path))
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("清理未发布分卷临时文件 %s 失败：%w", filepath.Base(path), err)
+		}
+	}
+	return nil
 }
 
 // openLatestUnifiedVolume opens the sole active volume or creates the next
@@ -137,6 +158,7 @@ func sealOrphanedActiveVolume(ctx context.Context, dir string, volume unifiedVol
 func openLatestUnifiedVolume(dir string) (*UnifiedDB, recorder.VolumeMetadata, error) {
 	ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
 	defer cancel()
+	if err:=cleanupPendingVolumeFiles(dir);err!=nil{return nil,recorder.VolumeMetadata{},err}
 	paths,err:=listUnifiedVolumeFiles(dir)
 	if err!=nil{return nil,recorder.VolumeMetadata{},err}
 	if len(paths)==0 {
@@ -199,16 +221,6 @@ func openLatestUnifiedVolume(dir string) (*UnifiedDB, recorder.VolumeMetadata, e
 
 func removeUnifiedVolumeFiles(path string) {
 	for _,suffix:=range []string{"","-wal","-shm"}{_ = os.Remove(path+suffix)}
-}
-
-func protocolDisplayMode(protocol string) string {
-	switch protocol {
-	case "serial": return "串口"
-	case "tcp": return "TCP"
-	case "udp": return "UDP"
-	case "http": return "HTTP"
-	default: return protocol
-	}
 }
 
 func engineSessionFromSnapshot(snapshot UnifiedSessionSnapshot) engineSession {
@@ -278,6 +290,44 @@ func (s *EngineStore) lockActive() error {
 	}
 }
 
+func checkpointUnifiedVolume(ctx context.Context, db *UnifiedDB) error {
+	if ctx == nil { ctx = context.Background() }
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed || db.writer == nil { return errors.New("SQLite 候选分卷已关闭") }
+	var busy, logFrames, checkpointed int
+	if err := db.writer.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("候选分卷 WAL checkpoint 失败：%w", err)
+	}
+	if busy != 0 || (logFrames >= 0 && checkpointed < logFrames) {
+		return fmt.Errorf("候选分卷 WAL checkpoint 未完成：busy=%d log=%d checkpointed=%d", busy, logFrames, checkpointed)
+	}
+	return nil
+}
+
+func removeClosedSQLiteSidecars(path string) error {
+	if info, err := os.Stat(path+"-wal"); err == nil {
+		if info.Size() > 0 { return fmt.Errorf("SQLite WAL 未清空，拒绝发布候选分卷：%d bytes", info.Size()) }
+		if err := os.Remove(path+"-wal"); err != nil && !os.IsNotExist(err) { return err }
+	} else if !os.IsNotExist(err) { return err }
+	if err := os.Remove(path+"-shm"); err != nil && !os.IsNotExist(err) { return err }
+	return nil
+}
+
+func archivePendingSealedVolumes(ctx context.Context, dir string) error {
+	paths, err := listUnifiedVolumeFiles(dir)
+	if err != nil { return err }
+	for _, path := range paths {
+		volume, err := readUnifiedVolumeFile(ctx, path)
+		if err != nil { return fmt.Errorf("检查待归档分卷 %s 失败：%w", filepath.Base(path), err) }
+		if volume.meta.State != "SEALED" { continue }
+		if err := archiveSealedVolume(ctx, dir, path); err != nil {
+			return fmt.Errorf("归档分卷 %s 失败：%w", filepath.Base(path), err)
+		}
+	}
+	return nil
+}
+
 func (s *EngineStore) rotationLoop() {
 	defer close(s.rotationLoopDone)
 	ticker:=time.NewTicker(unifiedRotationInterval)
@@ -289,9 +339,25 @@ func (s *EngineStore) rotationLoop() {
 		case <-ticker.C:
 			s.mu.RLock()
 			closed,blocked:=s.closed,s.rotationErr!=nil
-			path,limit,retryAt:=s.path,s.volumeLimit,s.rotationRetryAt
+			path,limit,retryAt,archiveRetryAt:=s.path,s.volumeLimit,s.rotationRetryAt,s.archiveRetryAt
 			s.mu.RUnlock()
 			if closed{return}
+
+			// Retry sealed-volume archives independently from the active-volume size threshold.
+			if !archiveRetryAt.IsZero() && !time.Now().Before(archiveRetryAt) {
+				archiveCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				archiveErr := archivePendingSealedVolumes(archiveCtx, s.dir)
+				cancel()
+				s.mu.Lock()
+				if archiveErr != nil {
+					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", archiveErr)
+					s.archiveRetryAt = time.Now().Add(5*time.Second)
+				} else {
+					s.archiveRetryAt = time.Now().Add(30*time.Second)
+				}
+				s.mu.Unlock()
+			}
+
 			if blocked||limit<=0||time.Now().Before(retryAt)||databaseFamilySize(path)<limit{continue}
 			if err:=s.rotateVolume(context.Background());err!=nil {
 				s.mu.Lock()
@@ -304,107 +370,190 @@ func (s *EngineStore) rotationLoop() {
 }
 
 func (s *EngineStore) rotateVolume(ctx context.Context) error {
+	if ctx == nil { ctx = context.Background() }
 	s.rotationMu.Lock()
 	defer s.rotationMu.Unlock()
+
 	s.mu.Lock()
-	if s.closed { s.mu.Unlock();return errors.New("SQLite EngineStore 已关闭") }
-	if s.rotationErr!=nil { err:=s.rotationErr;s.mu.Unlock();return err }
-	if s.rotating { s.mu.Unlock();return nil }
-	s.rotating=true
-	s.rotationDone=make(chan struct{})
-	done:=s.rotationDone
-	oldDB,oldRecorder,oldPath:=s.db,s.recorder,s.path
-	sessions:=make([]engineSession,0,len(s.sessions))
-	for _,session:=range s.sessions{sessions=append(sessions,session)}
+	if s.closed { s.mu.Unlock(); return errors.New("SQLite EngineStore 已关闭") }
+	if s.rotationErr != nil { err := s.rotationErr; s.mu.Unlock(); return err }
+	if s.rotating { s.mu.Unlock(); return nil }
+	s.rotating = true
+	s.rotationDone = make(chan struct{})
+	done := s.rotationDone
+	oldDB, oldRecorder, oldPath := s.db, s.recorder, s.path
 	s.mu.Unlock()
-	finish:=func(fatal error){
+
+	finish := func(fatal error) {
 		s.mu.Lock()
-		s.rotating=false
-		if fatal!=nil{s.rotationErr=fatal}
+		s.rotating = false
+		if fatal != nil {
+			s.rotationErr = fatal
+			s.lastRotationError = fatal
+		}
 		close(done)
 		s.mu.Unlock()
 	}
-	meta,err:=oldDB.VolumeMetadata(ctx)
-	if err!=nil{finish(nil);return err}
-	identity:=recorder.VolumeIdentity{
-		StoreUID:meta.StoreUID,Sequence:meta.Sequence+1,PreviousVolumeID:meta.VolumeID,
-	}
-	newPath:=unifiedVolumePath(s.dir,identity.Sequence)
-	if _,err:=os.Stat(newPath);err==nil{
-		err=fmt.Errorf("下一分卷文件已存在：%s",filepath.Base(newPath));finish(nil);return err
-	}else if !os.IsNotExist(err){finish(nil);return err}
-	newDB,err:=OpenUnifiedDBWithIdentity(ctx,newPath,identity)
-	if err!=nil{finish(nil);return err}
-	var newRecorder *UnifiedRecorder
-	cleanupCandidate:=func(){
-		if newRecorder!=nil{_ = newRecorder.Close(context.Background())}
-		_ = newDB.Seal(context.Background(),time.Now().UTC().UnixMilli())
-		_ = newDB.Close()
-		removeUnifiedVolumeFiles(newPath)
-	}
-	for _,session:=range sessions {
-		snapshot:=UnifiedSessionSnapshot{
-			Session:UnifiedSession{UID:session.uid,Protocol:session.protocol,Transport:session.transport,
-				Target:session.target,ConfigJSON:session.configJSON,StartedAt:session.startedAt},
-			State:session.state,EndedAt:session.endedAt,
-		}
-		if snapshot.State==""{snapshot.State="OPEN"}
-		if err:=newDB.RestoreSession(ctx,snapshot);err!=nil{
-			_ = newDB.Close();removeUnifiedVolumeFiles(newPath);finish(nil);return err
-		}
-	}
-	newRecorder,err=NewUnifiedRecorder(newDB)
-	if err!=nil{_ = newDB.Close();removeUnifiedVolumeFiles(newPath);finish(nil);return err}
-
-	closeCtx,cancel:=context.WithTimeout(ctx,5*time.Minute)
-	closeErr:=oldRecorder.Close(closeCtx)
-	closeCtxErr:=closeCtx.Err()
-	cancel()
-	if closeErr!=nil {
-		if closeCtxErr!=nil {
-			cleanupCandidate()
-			finish(closeErr)
-			return closeErr
-		}
-		sidecarPath,sidecarErr:=writeFailedBatchSidecar(s.dir,oldDB,oldRecorder.FailedEvents())
-		if sidecarErr!=nil {
-			cleanupCandidate()
-			fatal:=errors.Join(closeErr,sidecarErr)
+	resumeOld := func(cause error) error {
+		resumed, resumeErr := NewUnifiedRecorder(oldDB)
+		if resumeErr != nil {
+			fatal := errors.Join(cause, fmt.Errorf("恢复旧分卷 Recorder 失败：%w", resumeErr))
 			finish(fatal)
 			return fatal
 		}
-		s.mu.Lock();s.lastRotationError=fmt.Errorf("旧分卷存在未提交批次，已保存在 %s：%w",sidecarPath,closeErr);s.mu.Unlock()
+		s.mu.Lock()
+		s.recorder = resumed
+		s.mu.Unlock()
+		finish(nil)
+		return cause
 	}
-	if err:=oldDB.Seal(ctx,time.Now().UTC().UnixMilli());err!=nil {
-		cleanupCandidate()
-		resumed,resumeErr:=NewUnifiedRecorder(oldDB)
-		if resumeErr==nil {
-			s.mu.Lock();s.recorder=resumed;s.mu.Unlock()
-			finish(nil)
-			return err
+
+	meta, err := oldDB.VolumeMetadata(ctx)
+	if err != nil { finish(nil); return err }
+	identity := recorder.VolumeIdentity{
+		StoreUID: meta.StoreUID, Sequence: meta.Sequence + 1, PreviousVolumeID: meta.VolumeID,
+	}
+	newPath := unifiedVolumePath(s.dir, identity.Sequence)
+	pendingPath := newPath + ".pending"
+	if _, err := os.Stat(newPath); err == nil {
+		err = fmt.Errorf("下一分卷文件已存在：%s", filepath.Base(newPath))
+		finish(nil)
+		return err
+	} else if !os.IsNotExist(err) {
+		finish(nil)
+		return err
+	}
+	if _, err := os.Stat(pendingPath); err == nil {
+		err = fmt.Errorf("下一分卷临时文件已存在：%s", filepath.Base(pendingPath))
+		finish(nil)
+		return err
+	} else if !os.IsNotExist(err) {
+		finish(nil)
+		return err
+	}
+
+	// Stop accepting writes and drain every accepted event before taking the snapshot.
+	closeCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	closeErr := oldRecorder.Close(closeCtx)
+	closeCtxErr := closeCtx.Err()
+	cancel()
+	var warning error
+	if closeErr != nil {
+		if closeCtxErr != nil {
+			finish(closeErr)
+			return closeErr
 		}
-		fatal:=errors.Join(err,resumeErr)
-		finish(fatal)
-		return fatal
+		failed := oldRecorder.FailedEvents()
+		if len(failed) == 0 {
+			finish(closeErr)
+			return closeErr
+		}
+		sidecarPath, sidecarErr := writeFailedBatchSidecar(s.dir, oldDB, failed)
+		if sidecarErr != nil {
+			fatal := errors.Join(closeErr, fmt.Errorf("写入失败批次 sidecar 失败：%w", sidecarErr))
+			finish(fatal)
+			return fatal
+		}
+		warning = fmt.Errorf("旧分卷存在 %d 条未提交事件，已保存在 %s：%w", len(failed), sidecarPath, closeErr)
 	}
-	_ = oldDB.Close()
+
+	snapshots, err := oldDB.SessionSnapshots(ctx)
+	if err != nil { return resumeOld(fmt.Errorf("读取会话快照失败：%w", err)) }
+
+	// Build the next volume under an unpublished name. A crash during creation
+	// leaves the old ACTIVE volume as the only published volume.
+	candidate, err := OpenUnifiedDBWithIdentity(ctx, pendingPath, identity)
+	if err != nil { return resumeOld(fmt.Errorf("创建候选分卷失败：%w", err)) }
+	candidateOpen := true
+	cleanupCandidate := func() {
+		if candidateOpen {
+			_ = candidate.Close()
+			candidateOpen = false
+		}
+		removeUnifiedVolumeFiles(pendingPath)
+	}
+	for _, snapshot := range snapshots {
+		if snapshot.State == "" { snapshot.State = "OPEN" }
+		if err := candidate.RestoreSession(ctx, snapshot); err != nil {
+			cleanupCandidate()
+			return resumeOld(fmt.Errorf("复制会话快照 %s 失败：%w", snapshot.Session.UID, err))
+		}
+	}
+	if err := checkpointUnifiedVolume(ctx, candidate); err != nil {
+		cleanupCandidate()
+		return resumeOld(err)
+	}
+	if err := candidate.Close(); err != nil {
+		candidateOpen = false
+		removeUnifiedVolumeFiles(pendingPath)
+		return resumeOld(fmt.Errorf("关闭候选分卷失败：%w", err))
+	}
+	candidateOpen = false
+	if err := removeClosedSQLiteSidecars(pendingPath); err != nil {
+		removeUnifiedVolumeFiles(pendingPath)
+		return resumeOld(err)
+	}
+	if err := os.Rename(pendingPath, newPath); err != nil {
+		removeUnifiedVolumeFiles(pendingPath)
+		return resumeOld(fmt.Errorf("发布新分卷失败：%w", err))
+	}
+
+	newDB, err := OpenUnifiedDB(ctx, newPath)
+	if err != nil {
+		removeUnifiedVolumeFiles(newPath)
+		return resumeOld(fmt.Errorf("重新打开已发布分卷失败：%w", err))
+	}
+	newRecorder, err := NewUnifiedRecorder(newDB)
+	if err != nil {
+		_ = newDB.Close()
+		removeUnifiedVolumeFiles(newPath)
+		return resumeOld(fmt.Errorf("启动新分卷 Recorder 失败：%w", err))
+	}
+
+	// The new volume is complete and published. Only now seal the old volume.
+	if sealErr := oldDB.Seal(ctx, time.Now().UTC().UnixMilli()); sealErr != nil {
+		afterSeal, metadataErr := oldDB.VolumeMetadata(ctx)
+		if metadataErr != nil || afterSeal.State != "SEALED" {
+			_ = newRecorder.Close(context.Background())
+			_ = newDB.Close()
+			removeUnifiedVolumeFiles(newPath)
+			if metadataErr != nil { sealErr = errors.Join(sealErr, metadataErr) }
+			return resumeOld(fmt.Errorf("封存旧分卷失败：%w", sealErr))
+		}
+		warning = errors.Join(warning, fmt.Errorf("旧分卷已封存，但封存操作返回异常：%w", sealErr))
+	}
+	oldCloseErr := oldDB.Close()
+	if oldCloseErr != nil {
+		warning = errors.Join(warning, fmt.Errorf("旧分卷已封存，但关闭连接失败：%w", oldCloseErr))
+	}
+
 	s.mu.Lock()
-	s.db=newDB
-	s.recorder=newRecorder
-	s.path=newPath
-	s.storeUID=identity.StoreUID
-	s.volumeID=newDB.VolumeID()
-	s.volumeSeq=identity.Sequence
-	s.previousVolumeID=meta.VolumeID
-	s.rotationErr=nil
-	s.rotationRetryAt=time.Time{}
-	s.rotating=false
+	s.db = newDB
+	s.recorder = newRecorder
+	s.path = newPath
+	s.storeUID = identity.StoreUID
+	s.volumeID = newDB.VolumeID()
+	s.volumeSeq = identity.Sequence
+	s.previousVolumeID = meta.VolumeID
+	s.rotationErr = nil
+	s.rotationRetryAt = time.Time{}
+	s.rotating = false
+	s.lastRotationError = warning
 	close(done)
 	s.mu.Unlock()
 
-	archivePath:=filepath.Join(s.dir,"archives",filepath.Base(oldPath)+".gz")
-	if _,err:=ArchiveSQLiteVolume(ctx,oldPath,archivePath);err!=nil{
-		s.mu.Lock();s.lastRotationError=fmt.Errorf("分卷已切换，但旧分卷归档未完成：%w",err);s.mu.Unlock()
+	archiveCtx, archiveCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	archiveErr := archiveSealedVolume(archiveCtx, s.dir, oldPath)
+	archiveCancel()
+	if archiveErr != nil {
+		s.mu.Lock()
+		s.lastRotationError = errors.Join(s.lastRotationError, fmt.Errorf("分卷已切换，但旧分卷归档未完成：%w", archiveErr))
+		s.archiveRetryAt = time.Now().Add(5*time.Second)
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		s.archiveRetryAt = time.Now().Add(30*time.Second)
+		s.mu.Unlock()
 	}
 	return nil
 }
