@@ -128,40 +128,53 @@ AI 查询使用参数化的只读诊断接口，不开放任意 SQL、DDL、多�
 | 阶段 | 工作项 | 状态 |
 | --- | --- | --- |
 | 1 | 纯 Go SQLite 驱动 modernc.org/sqlite v1.60.1 | 完成；Windows/Linux/macOS CI 通过 |
-| 2 | Schema v2、统一事件表、分卷身份、统计触发器和 FTS5 | 完成；Schema 与旧库隔离测试通过 |
-| 3 | 单写/有界只读连接池、4096 队列、100 条批量、150ms 刷新、失败状态统计 | 完成；并发、重试和关闭对账测试通过 |
-| 4 | 事件游标查询、冷载荷按需读取、FTS 和只读分析 | 完成；查询边界测试通过 |
-| 5 | gzip 归档、SHA-256 清单、WAL checkpoint 和恢复校验 | 完成；归档损坏及超限恢复测试通过 |
-| 6 | Engine 的 TCP/UDP/HTTP/串口/VirtualCOM 事件接入新 Recorder | 已接入；协议与会话自动化测试通过，真实设备验收待做 |
-| 7 | 50 MiB 自动切卷、跨卷会话连续性、候选卷恢复、重启恢复 | 自动切卷和 52 MiB 真实默认阈值回归通过；长时间、多卷连续压力测试待做 |
-| 8 | 失败批次内存保留及 sidecar 持久化 | 部分完成；关闭/切卷失败时保存 sidecar，人工核对和恢复流程待验收；不自动重放提交结果不确定的批次 |
-| 9 | ZIP 支持诊断包、元数据检查、脱敏和 GUI 导出入口 | 完成；诊断导出并发写入回归通过；独立 AI `.ai.json` 诊断查询未实现 |
-| 10 | 五平台桌面包构建、完整性校验及 Recorder 持续吞吐 | 五平台构建和自动化校验通过；交互式 GUI 与真实串口验收待做；性能结果见第七节 |
-
-说明：失败批次提交结果不确定时不能盲目自动重放。当前 sidecar 用于持久保留和诊断，自动恢复策略需要单独设计幂等导入与人工确认流程。
+| 2 | Schema v2、统一事件表、分卷身份、统计触发器和 FTS5 | 完成；旧库隔离和 Schema 边界测试通过 |
+| 3 | 单写/有界只读连接池、4096 队列、100 条批量、150ms 刷新 | 完成；并发、重试、关闭排空和 Race 测试通过 |
+| 4 | 事件游标查询、冷载荷按需读取、FTS 和只读分析 | 完成；GUI 支持多卷选择和时间范围分析 |
+| 5 | gzip 归档、SHA-256 清单、WAL checkpoint 和归档恢复 | 完成；损坏、超限、完整性和分卷身份测试通过 |
+| 6 | Engine 的 TCP/UDP/HTTP/串口/VirtualCOM 事件接入新 Recorder | 已接入；Windows 测试和 Linux Race 通过，真实设备验收待做 |
+| 7 | 50 MiB 自动切卷、跨卷会话连续性、崩溃恢复 | 生产阈值 52 MiB 回归通过；13 卷/12 次连续切卷及跨卷查询压力测试通过 |
+| 8 | 失败批次 sidecar 安全恢复 | 已实现全卷 event_uid 核对、内容比对、缺失事件补入、分批和幂等重试；跨卷及 205 条恢复测试通过 |
+| 9 | ZIP 诊断包、脱敏、并发写入及 GUI 恢复入口 | 已实现；Windows/macOS GUI 编译通过，实机交互验收待做 |
+| 10 | 五平台桌面包构建与 Recorder 性能验收 | 五平台构建及 ZIP/DMG 内容校验通过；性能在不同 Runner CPU 上存在明显差异，需进一步剖析 |
 
 ## 七、五平台构建与性能验收记录
 
-- 已验收代码提交：`c550857a62651abb3d2170a4cc7ab1eccfb67006`。
-- SQLite CI：[47603775159 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775159)。
-- 五平台桌面包构建：[47603775142 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47603775142)。
-- Windows Go tests、Linux Race/Vet、Go module graph、macOS desktop bridge 均通过。
-- 新增 `TestEngineStoreAutoRotatesAtProduction50MiBThreshold`，使用 52 MiB 载荷验证默认生产阈值自动切卷；新增诊断导出期间并发写入测试，Linux Race 和 Windows 测试均通过。
-- Recorder 基准使用 Go 1.26.0、Linux AMD64、10 秒、5 次，样本为 7,910 / 9,871 / 9,893 / 9,982 / 10,151 events/s；中位数 9,893、平均值 9,561 events/s。10,000 events/s 尚未稳定达标，不标记为通过。
-- 五平台构建 Artifact ZIP 已下载检查；Windows 完整 ZIP 和 GUI ZIP 的 SHA-256 清单逐项匹配；Linux AMD64/ARM64 ELF 架构和 tar.gz 内容正确；macOS Intel 与 Apple Silicon DMG 的 UDIF `koly` trailer 校验通过。
-- 详细 Artifact SHA-256、文件清单及尚未完成的现场验收见 [SQLite v1.6.0 发布验收记录](sqlite-v1.6.0-release-acceptance.md)。
-- 当前构建为验收附件，不是 GitHub Release；未创建正式 Tag，未合并 main。Android 构建在本轮 push CI 中按条件跳过。
+### 构建和自动化测试
 
-## 八、合并 main 的准入门槛
+- 五平台构建：[47609559198 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559198)。
+- SQLite 全平台 CI：[47609559220 — success](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47609559220)。
+- Linux：`go test -race -count=1 -timeout=10m ./...` 与 `go vet ./...` 通过。
+- Windows：`go test -count=1 -timeout=10m ./...` 通过。
+- macOS：桌面 Bridge 编译通过。
+- Windows 完整 ZIP 与 GUI ZIP 的 SHA-256 清单校验通过；Linux AMD64/ARM64 ELF 架构和 tar.gz 内容校验通过；macOS Intel/Apple Silicon DMG 构建成功。
+- 13 卷连续切换、跨卷时间顺序查询、归档清单、失败批次跨卷恢复、205 条分批恢复和幂等重复执行测试通过。
 
-1. Engine 的生产收发路径继续保持只使用 v1.6 Recorder；确认旧版同步 `received_data` 路径不被新版 Engine 调用。
-2. 串口、TCP/UDP、HTTP、VirtualCOM 的 TX/RX/SYS 事件具备稳定 session_uid、event_uid 和正确方向；补齐真实串口设备验收。
-3. 新版数据库使用独立文件名和目录；启动不读取、不迁移、不覆盖旧库。
-4. 50 MiB 自动切卷通过默认阈值回归、多会话跨卷、并发读写、候选卷创建失败、临时卷清理和重启恢复测试；补充长时间、多卷压力测试。
-5. 明确失败批次 sidecar 的人工核对与恢复策略；在提交结果不确定时禁止盲目重放。
-6. 自动归档、SHA-256、WAL checkpoint 和恢复流程通过故障注入测试。
-7. ZIP 诊断包隐私边界、导出入口及导出期间并发写入通过自动化测试；如需 AI `.ai.json`，另立需求与验收。
-8. Linux Race、Windows CI、Go vet、五平台包校验通过；补充 Windows/macOS GUI 实机冒烟和真实串口验收。
-9. Recorder 当前五次中位数为 9,893 events/s；确认 10,000 events/s 是否为硬性发布门槛，如是则需稳定达标后再合并。
+### Recorder 分层基准
 
-完成剩余准入门槛后再创建 PR 合并 main；合并不等于正式发布。正式 Tag 和 GitHub Release 必须单独验收，不提前发布。
+基准命令：Go 1.26.0，Linux AMD64，`-benchtime=10s -count=5`。
+
+| Runner CPU | Recorder 端到端五次样本（events/s） | 中位数 |
+| --- | --- | ---: |
+| AMD EPYC 9V45 96-Core（Run 47608766825） | 16,383 / 13,782 / 16,098 / 16,320 / 16,239 | 16,239 |
+| AMD EPYC 7763 64-Core（Run 47609559220） | 7,476 / 7,418 / 7,403 / 7,451 / 7,415 | 7,418 |
+
+最新 EPYC 7763 Runner 的分层数据：
+
+- Recorder 入队：2,287,392～2,420,204 events/s。
+- SQLite 100 条批量事务：12,280～12,333 events/s。
+- Recorder 端到端：7,403～7,476 events/s；平均 7,432.6，中位数 7,418。
+
+**结论：10,000 events/s 尚不能认定为跨环境稳定达标。** 同一基准工作流分配到不同 Runner CPU 后吞吐差异明显；不能用较快 Runner 的单次结果代替现场性能，也不能仅凭较慢 Runner 的结果断言代码发生回归。当前已在 CI 增加 Recorder CPU 与内存分配 profile，进一步定位后再决定是否优化写入路径及明确发布性能基准硬件。
+
+## 八、剩余正式发布准入门槛
+
+1. Windows 与 macOS 交互式桌面环境完成启动、数据库分析、诊断 ZIP 导出、失败批次恢复和正常关闭实机冒烟测试。
+2. 真实串口设备或硬件 loopback 完成 TX/RX 连续收发、断线重连及事件持久化验证。
+3. 在生产 50 MiB 阈值下进行小时级持续运行和多会话、多卷压力测试；当前 13 卷自动化压力测试不替代现场长时间测试。
+4. 使用真实失败批次 sidecar 做一次人工恢复演练，核对已提交跳过、缺失事件补入、原始 sidecar 保留及恢复报告。
+5. 完成不同 CPU/磁盘环境的 Recorder profile 分析，明确 10,000 events/s 是否为硬性发布门槛及其参考硬件；不降低持久性换取吞吐。
+6. 完成独立代码审查。当前无独立审查结论，作者自检不能代替审查。
+7. 所有准入项通过后，才将 PR #7 从 Draft 转为 Ready；随后单独审查并合并 main。合并后再执行正式 Tag、五平台 Release 构建和安装包验收。
+
+正式 GitHub Release、正式 Tag 和 main 合并目前均未执行。
