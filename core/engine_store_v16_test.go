@@ -451,3 +451,29 @@ func TestEngineStoreAutoRotatesAtProduction50MiBThreshold(t *testing.T) {
 		t.Fatalf("50 MiB volume archive manifest missing: %v", err)
 	}
 }
+
+
+func TestWriteFailedBatchSidecarRefusesToOverwriteExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	db := openTestUnifiedDB(t, filepath.Join(dir, "sidecar-source.sqlite3"))
+	const createdAt int64 = 1796472000123
+	path := filepath.Join(dir, "commbox-failed-batch-1796472000123.json")
+	const original = "preserve-existing-sidecar"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := writeFailedBatchSidecarAt(dir, db, []UnifiedEvent{sampleUnifiedEvent(9001)}, createdAt); err == nil {
+		t.Fatal("sidecar writer overwrote an existing failed-batch record")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Fatalf("existing sidecar changed: got %q, want %q", got, original)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temporary sidecar was not cleaned up: %v", err)
+	}
+}
