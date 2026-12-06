@@ -119,24 +119,20 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("分卷已封存，拒绝写入：%s", volumeState)}
 	}
 
-	// Prepare the hot-event and cold-payload statements once per transaction.
-	// Reusing them avoids reparsing SQL for every row in a 100-event batch.
+	// Prepare session statements once per transaction. Event and payload rows are
+	// inserted in two multi-row statements to avoid per-event database/sql dispatch.
 	sessionInsertStmt, err := tx.PrepareContext(ctx,
 		"INSERT INTO sessions(session_uid, protocol, transport, target, config_json, started_at) VALUES(?,?,?,?,?,?) ON CONFLICT(session_uid) DO NOTHING")
-	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话写入语句失败：%w", err)} }
+	if err != nil {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话写入语句失败：%w", err)}
+	}
 	defer sessionInsertStmt.Close()
 	sessionSelectStmt, err := tx.PrepareContext(ctx,
 		"SELECT id, protocol, transport, target, started_at FROM sessions WHERE session_uid = ?")
-	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话查询语句失败：%w", err)} }
+	if err != nil {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备会话查询语句失败：%w", err)}
+	}
 	defer sessionSelectStmt.Close()
-	eventInsertStmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO events(event_uid, session_id, request_id, direction, event_type, status, transport, connection_id, endpoint, leg, created_at, rtt_us, payload_len, summary, meta_json) VALUES(?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?)")
-	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备事件写入语句失败：%w", err)} }
-	defer eventInsertStmt.Close()
-	payloadInsertStmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO event_payloads(event_id, raw_bytes) VALUES(?,?)")
-	if err != nil { return &BatchWriteError{Stage: "write", Err: fmt.Errorf("准备报文载荷写入语句失败：%w", err)} }
-	defer payloadInsertStmt.Close()
 
 	sessionIDs := make(map[string]int64)
 	sessionMetadata := make(map[string]UnifiedEvent)
@@ -149,55 +145,88 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 			sessionMetadata[event.SessionUID] = event
 		}
 
-		sessionID, ok := sessionIDs[event.SessionUID]
-		if !ok {
-			config := event.ConfigJSON
-			if config == "" {
-				config = "{}"
-			}
-			_, err = sessionInsertStmt.ExecContext(ctx,
-				event.SessionUID, event.Protocol, event.Transport, event.Target, config, event.StartedAt)
-			if err != nil {
-				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
-			}
-			var existingProtocol, existingTransport, existingTarget string
-			var existingStartedAt int64
-			if err = sessionSelectStmt.QueryRowContext(ctx, event.SessionUID).
-				Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingStartedAt); err != nil {
-				return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
-			}
-			if existingProtocol != event.Protocol || existingTransport != event.Transport || existingTarget != event.Target || existingStartedAt != event.StartedAt {
-				return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
-			}
-			sessionIDs[event.SessionUID] = sessionID
+		if _, ok := sessionIDs[event.SessionUID]; ok {
+			continue
 		}
+		config := event.ConfigJSON
+		if config == "" {
+			config = "{}"
+		}
+		if _, err = sessionInsertStmt.ExecContext(ctx,
+			event.SessionUID, event.Protocol, event.Transport, event.Target, config, event.StartedAt); err != nil {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("创建会话 %s 失败：%w", event.SessionUID, err)}
+		}
+		var sessionID int64
+		var existingProtocol, existingTransport, existingTarget string
+		var existingStartedAt int64
+		if err = sessionSelectStmt.QueryRowContext(ctx, event.SessionUID).
+			Scan(&sessionID, &existingProtocol, &existingTransport, &existingTarget, &existingStartedAt); err != nil {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("查询会话 %s 失败：%w", event.SessionUID, err)}
+		}
+		if existingProtocol != event.Protocol || existingTransport != event.Transport || existingTarget != event.Target || existingStartedAt != event.StartedAt {
+			return &BatchWriteError{Stage: "validate", Err: fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", event.SessionUID)}
+		}
+		sessionIDs[event.SessionUID] = sessionID
+	}
 
-		meta := event.MetaJSON
-		if meta == "" {
-			meta = "{}"
-		}
+	eventArgs := make([]any, 0, len(batch)*15)
+	for _, event := range batch {
 		var rtt any
 		if event.RTTUS != nil {
 			rtt = *event.RTTUS
 		}
-		result, execErr := eventInsertStmt.ExecContext(ctx,
-			event.EventUID, sessionID, event.RequestID, event.Direction, event.EventType, event.Status,
-			event.Transport, event.ConnectionID, event.Endpoint, event.Leg, event.CreatedAt, rtt,
-			len(event.Payload), event.Summary, meta)
-		if execErr != nil {
-			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件 %s 失败：%w", event.SessionUID, execErr)}
+		meta := event.MetaJSON
+		if meta == "" {
+			meta = "{}"
 		}
-		eventID, execErr := result.LastInsertId()
-		if execErr != nil {
-			return &BatchWriteError{Stage: "write", Err: execErr}
+		eventArgs = append(eventArgs,
+			event.EventUID, sessionIDs[event.SessionUID], event.RequestID, event.Direction, event.EventType,
+			event.Status, event.Transport, event.ConnectionID, event.Endpoint, event.Leg, event.CreatedAt,
+			rtt, len(event.Payload), event.Summary, meta,
+		)
+	}
+	eventSQL := "INSERT INTO events(event_uid, session_id, request_id, direction, event_type, status, transport, connection_id, endpoint, leg, created_at, rtt_us, payload_len, summary, meta_json) VALUES " +
+		sqliteMultiRowPlaceholders(len(batch), 15) + " RETURNING id, event_uid"
+	eventRows, err := tx.QueryContext(ctx, eventSQL, eventArgs...)
+	if err != nil {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("批量写入事件失败：%w", err)}
+	}
+	eventIDs := make(map[string]int64, len(batch))
+	for eventRows.Next() {
+		var eventID int64
+		var eventUID string
+		if err := eventRows.Scan(&eventID, &eventUID); err != nil {
+			_ = eventRows.Close()
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("读取批量事件 ID 失败：%w", err)}
+		}
+		eventIDs[eventUID] = eventID
+	}
+	if err := eventRows.Err(); err != nil {
+		_ = eventRows.Close()
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("读取批量事件结果失败：%w", err)}
+	}
+	if err := eventRows.Close(); err != nil {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("关闭批量事件结果集失败：%w", err)}
+	}
+	if len(eventIDs) != len(batch) {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("批量事件 ID 数量不匹配：得到 %d，预期 %d", len(eventIDs), len(batch))}
+	}
+
+	payloadArgs := make([]any, 0, len(batch)*2)
+	for _, event := range batch {
+		eventID, ok := eventIDs[event.EventUID]
+		if !ok {
+			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("批量事件缺少 event_uid 对应 ID：%s", event.EventUID)}
 		}
 		payload := event.Payload
 		if payload == nil {
 			payload = []byte{}
 		}
-		if _, execErr = payloadInsertStmt.ExecContext(ctx, eventID, payload); execErr != nil {
-			return &BatchWriteError{Stage: "write", Err: fmt.Errorf("写入事件载荷 %d 失败：%w", eventID, execErr)}
-		}
+		payloadArgs = append(payloadArgs, eventID, payload)
+	}
+	payloadSQL := "INSERT INTO event_payloads(event_id, raw_bytes) VALUES " + sqliteMultiRowPlaceholders(len(batch), 2)
+	if _, err := tx.ExecContext(ctx, payloadSQL, payloadArgs...); err != nil {
+		return &BatchWriteError{Stage: "write", Err: fmt.Errorf("批量写入原始报文载荷失败：%w", err)}
 	}
 	if err := tx.Commit(); err != nil {
 		// The caller must not blindly replay this batch: SQLite may have committed
@@ -205,6 +234,29 @@ func (u *UnifiedDB) InsertEventsBatch(ctx context.Context, batch []UnifiedEvent)
 		return &BatchWriteError{Stage: "commit", Err: fmt.Errorf("提交 SQLite 事件批次失败：%w", err)}
 	}
 	return nil
+}
+
+
+func sqliteMultiRowPlaceholders(rows, columns int) string {
+	if rows <= 0 || columns <= 0 {
+		return ""
+	}
+	var builder strings.Builder
+	builder.Grow(rows * (columns*2 + 3))
+	for row := 0; row < rows; row++ {
+		if row > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteByte('(')
+		for column := 0; column < columns; column++ {
+			if column > 0 {
+				builder.WriteByte(',')
+			}
+			builder.WriteByte('?')
+		}
+		builder.WriteByte(')')
+	}
+	return builder.String()
 }
 
 // UnifiedRecorder accepts events without blocking serial I/O. Accepted means
