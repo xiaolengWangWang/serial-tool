@@ -89,12 +89,12 @@ UID 微基准约 50.6～51.6 ns/op，32 B/op，1 alloc/op。20 秒 Profile 的�
 
 ### Intel Xeon 6975P Runner
 
-CI：`47611755540`。
+最新 CI：`47612663938`。
 
-- Recorder 端到端：31,710 / 36,736 / 36,650 / 36,848 / 36,888 events/s。
-- 中位数：36,736 events/s。
-- SQLite 100 条批量事务中位数：37,937 events/s。
-- UID 微基准约 36 ns/op。
+- Recorder 端到端：37,938 / 34,732 / 38,269 / 38,292 / 38,302 events/s。
+- 中位数：38,269 events/s。
+- SQLite 100 条批量事务中位数：38,981 events/s。
+- UID 微基准：35.52 / 35.57 / 36.39 ns/op，中位数 35.57 ns/op。
 
 **性能结论：** 多行 SQL 和进程序列 UID 优化后，EPYC 7763 与 Intel Xeon 6975P 两种 CPU 型号的五次 CI 样本均超过 10,000 events/s。EPYC 7763 同型号旧基线为 7,418 events/s，新结果为 22,372 events/s，约 3 倍。由于 Runner 不是同一物理实例，该倍数不作为严格同机 A/B 结论。现场硬件仍需复测。
 
