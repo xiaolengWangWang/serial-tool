@@ -65,15 +65,15 @@ type UpdateInfo struct {
 
 // validSHA256 判断发布说明提供的 SHA-256 是否为完整的 32 字节十六进制值。
 func validSHA256(value string) bool {
-\tsum, err := hex.DecodeString(value)
-\treturn err == nil && len(sum) == sha256.Size
+	sum, err := hex.DecodeString(value)
+	return err == nil && len(sum) == sha256.Size
 }
 
 // ShouldAutoPrompt 判断启动时的自动检查是否值得弹窗:有新版本,且这次发布
 // 带了本平台可下载并可校验的安装包。各平台共用同一个"最新发布",只发 macOS 的版本
 // 不该在 Windows 上每次启动都弹一个没法下载的提示(反之亦然);手动检查照常告知。
 func (i UpdateInfo) ShouldAutoPrompt() bool {
-\treturn i.Newer && i.AssetURL != "" && validSHA256(i.SHA256)
+	return i.Newer && i.AssetURL != "" && validSHA256(i.SHA256)
 }
 
 // CheckUpdate 同时查询全部下载源的最新发布并与 current 比较,取版本最新的那个;
