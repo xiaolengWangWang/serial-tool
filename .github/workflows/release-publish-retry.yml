@@ -62,7 +62,7 @@ jobs:
             and ([.[] | select(.name | startswith("build ("))] | length) == (if ($scope == "all" or $scope == "desktop") then 5 else 1 end)
             and ([.[] | select(.name | startswith("build (")) | select(.conclusion != "success")] | length) == 0
             and ([.[] | select(.name == "build (windows-2025, windows-amd64)" and .conclusion == "success")] | length) == 1
-            and ([.[] | select(.name == "android" and .conclusion == (if $scope == "all" then "success" else "skipped" end))] | length) == 1
+            and ([.[] | select(.name == "android" and .conclusion == (if ($scope == "all" or $scope == "windows-android") then "success" else "skipped" end))] | length) == 1
           ' <<< "$jobs"
           version=${RELEASE_TAG#v}
           test "$(sed -n 's/^const Version = "\([^"]*\)"/\1/p' core/modes.go)" = "$version"
