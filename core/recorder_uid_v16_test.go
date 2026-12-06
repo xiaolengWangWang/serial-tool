@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/hex"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -64,4 +65,24 @@ func BenchmarkUnifiedEventUID(b *testing.B) {
 		}
 		benchmarkUnifiedEventUIDSink = uid
 	}
+}
+
+
+// BenchmarkUnifiedEventUIDParallel isolates contention in the process-local
+// UID allocator. Run with -cpu=1,4,16 to distinguish allocator cost from
+// SQLite and Recorder queue costs.
+func BenchmarkUnifiedEventUIDParallel(b *testing.B) {
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		var last string
+		for pb.Next() {
+			uid, err := newUnifiedEventUID()
+			if err != nil {
+				b.Error(err)
+				return
+			}
+			last = uid
+		}
+		runtime.KeepAlive(last)
+	})
 }
