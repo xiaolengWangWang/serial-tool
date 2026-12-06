@@ -1449,7 +1449,7 @@ static NSString *humanBytes(long long n) {
     char *raw = GoListAnalysisDatabases();
     NSString *json = [NSString stringWithUTF8String:raw ?: ""]; free(raw);
     NSDictionary *result = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-            if (![result isKindOfClass:[NSDictionary class]]) result = @{@"error": @"诊断包返回结果无效"};
+    if (![result isKindOfClass:[NSDictionary class]]) result = @{@"error": @"数据库列表返回结果无效"};
     if (!result || [result[@"error"] length]) { [self alert:result[@"error"] ?: @"无法读取数据库列表"]; return; }
     NSArray *files = result[@"files"];
     if (!files.count) { [self alert:@"尚无通信数据库。请先建立连接并收发数据。"] ; return; }
