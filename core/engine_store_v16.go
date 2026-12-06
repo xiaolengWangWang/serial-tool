@@ -547,8 +547,18 @@ type failedBatchSidecar struct {
 }
 
 func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
-		for at := time.Now().UTC().UnixMilli(); ; at++ {
-		path, err := writeFailedBatchSidecarAt(dir, db, events, at)
+	return writeFailedBatchSidecarContext(context.Background(), dir, db, events)
+}
+
+func writeFailedBatchSidecarContext(ctx context.Context, dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for at := time.Now().UTC().UnixMilli(); ; at++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		path, err := writeFailedBatchSidecarAtLimitContext(ctx, dir, db, events, at, maxFailedBatchRecoveryBytes)
 		if !os.IsExist(err) {
 			return path, err
 		}
@@ -558,12 +568,18 @@ func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (
 var errFailedBatchSidecarTooLarge = errors.New("失败批次 sidecar 超过大小上限")
 
 type sidecarLimitWriter struct {
+	ctx context.Context
 	writer io.Writer
 	remaining int64
 	limit int64
 }
 
 func (w *sidecarLimitWriter) Write(p []byte) (int, error) {
+	if w.ctx != nil {
+		if err := w.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	if int64(len(p)) > w.remaining {
 		return 0, fmt.Errorf("%w：上限 %d bytes", errFailedBatchSidecarTooLarge, w.limit)
 	}
@@ -576,9 +592,19 @@ func (w *sidecarLimitWriter) Write(p []byte) (int, error) {
 }
 
 func (w *sidecarLimitWriter) writeJSONValue(value any) error {
+	if w.ctx != nil {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
+	}
+	if w.ctx != nil {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
 	}
 	_, err = w.Write(data)
 	return err
@@ -625,9 +651,19 @@ func writeFailedBatchSidecarAt(dir string, db *UnifiedDB, events []UnifiedEvent,
 // injected limit keeps boundary tests small; production always uses the same
 // 256 MiB limit enforced by the recovery reader.
 func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedEvent, createdAt, limit int64) (string, error) {
+	return writeFailedBatchSidecarAtLimitContext(context.Background(), dir, db, events, createdAt, limit)
+}
+
+func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *UnifiedDB, events []UnifiedEvent, createdAt, limit int64) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if len(events) == 0 { return "", nil }
 	if limit <= 0 { return "", fmt.Errorf("失败批次 sidecar 大小上限无效：%d", limit) }
-	meta, err := db.VolumeMetadata(context.Background())
+	meta, err := db.VolumeMetadata(ctx)
 	if err != nil { return "", err }
 	sidecar := failedBatchSidecar{
 		FormatVersion: 1, StoreUID: meta.StoreUID, VolumeID: meta.VolumeID,
@@ -642,7 +678,7 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 		_ = f.Close()
 		_ = os.Remove(tmp)
 	}
-	limited := &sidecarLimitWriter{writer: f, remaining: limit, limit: limit}
+	limited := &sidecarLimitWriter{ctx: ctx, writer: f, remaining: limit, limit: limit}
 	// Write the envelope and each event separately. json.Encoder.Encode(sidecar)
 	// marshals the entire event slice into one large temporary buffer before
 	// writing; per-event encoding bounds peak memory while preserving the exact
@@ -670,6 +706,10 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 		return "", err
 	}
 	for i, event := range sidecar.Events {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return "", err
+		}
 		if _, err := estimateFailedBatchEventJSONBytes(event, limit); err != nil {
 			cleanup()
 			return "", fmt.Errorf("失败批次第 %d 条事件超过 sidecar 安全编码上限：%w", i+1, err)
@@ -712,13 +752,20 @@ func writeFailedBatchSidecarAtLimit(dir string, db *UnifiedDB, events []UnifiedE
 }
 
 func digestFailedBatchSidecar(path string) (string, error) {
+	return digestFailedBatchSidecarContext(context.Background(), path)
+}
+
+func digestFailedBatchSidecarContext(ctx context.Context, path string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	file, err := openRegularFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
 	hash := sha256.New()
-	written, err := io.Copy(hash, io.LimitReader(file, maxFailedBatchRecoveryBytes+1))
+	written, err := copyWithContext(ctx, hash, io.LimitReader(file, maxFailedBatchRecoveryBytes+1))
 	if err != nil {
 		return "", err
 	}
@@ -810,13 +857,13 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 			if metaErr != nil {
 				return errors.Join(recorderErr, fmt.Errorf("读取失败批次存储身份失败；数据库连接和 Lease 保持打开：%w", metaErr))
 			}
-			path, sidecarErr := writeFailedBatchSidecar(s.dir, db, events)
+			path, sidecarErr := writeFailedBatchSidecarContext(ctx, s.dir, db, events)
 			if path != "" {
 				s.failedBatchSidecarPath = path
 				s.failedBatchSidecarStoreUID = meta.StoreUID
 				s.failedBatchSidecarVolumeID = meta.VolumeID
 				s.failedBatchSidecarEvents = int64(len(events))
-				digest, digestErr := digestFailedBatchSidecar(path)
+				digest, digestErr := digestFailedBatchSidecarContext(ctx, path)
 				if digestErr != nil {
 					return errors.Join(recorderErr, sidecarErr, fmt.Errorf("计算失败批次 sidecar SHA256 失败；数据库连接和 Lease 保持打开：%w", digestErr))
 				}
@@ -836,7 +883,7 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 		// may already have been closed by a previous attempt that then failed
 		// while releasing the lease; never release the remaining lease if the
 		// only copy of uncommitted events has disappeared or become corrupt.
-		sidecar, verifyErr := readFailedBatchSidecar(s.failedBatchSidecarPath)
+		sidecar, verifyErr := readFailedBatchSidecarContext(ctx, s.failedBatchSidecarPath)
 		if verifyErr != nil {
 			return errors.Join(recorderErr, fmt.Errorf("失败批次 sidecar 复核失败；数据库和 Lease 保持现状，可重试：%w", verifyErr))
 		}
@@ -845,7 +892,7 @@ func (s *EngineStore) closeWithContext(ctx context.Context) error {
 			int64(len(sidecar.Events)) != s.failedBatchSidecarEvents {
 			return errors.Join(recorderErr, errors.New("失败批次 sidecar 身份或事件数量与首次持久化记录不一致；数据库和 Lease 保持现状"))
 		}
-		digest, digestErr := digestFailedBatchSidecar(s.failedBatchSidecarPath)
+		digest, digestErr := digestFailedBatchSidecarContext(ctx, s.failedBatchSidecarPath)
 		if digestErr != nil {
 			return errors.Join(recorderErr, fmt.Errorf("计算失败批次 sidecar SHA256 失败；数据库和 Lease 保持现状：%w", digestErr))
 		}

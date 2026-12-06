@@ -63,8 +63,12 @@ func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
 }
 
 func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
+	return readFailedBatchSidecarContext(context.Background(), path)
+}
+
+func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatchSidecar, error) {
 	var sidecar failedBatchSidecar
-	data, err := readBoundedRegularFile(path, maxFailedBatchRecoveryBytes)
+	data, err := readBoundedRegularFileWithContext(ctx, path, maxFailedBatchRecoveryBytes)
 	if err != nil {
 		return sidecar, fmt.Errorf("读取失败批次 sidecar 失败：%w", err)
 	}
@@ -303,7 +307,7 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	if err != nil {
 		return result, err
 	}
-	sidecar, err := readFailedBatchSidecar(path)
+	sidecar, err := readFailedBatchSidecarContext(ctx, path)
 	if err != nil {
 		return result, err
 	}

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +43,41 @@ func publishFileNoReplace(tempPath, destinationPath string) error {
 		return fmt.Errorf("原子发布文件失败（目标不得覆盖）：%w", err)
 	}
 	return nil
+}
+
+// readBoundedRegularFileWithContext reads a regular file under a byte cap and
+// stops promptly when its caller's context is cancelled.
+func readBoundedRegularFileWithContext(ctx context.Context, path string, limit int64) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 || limit == int64(^uint64(0)>>1) {
+		return nil, fmt.Errorf("文件读取上限无效：%d", limit)
+	}
+	file, err := openRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("文件大小 %d bytes 超过读取上限 %d bytes", info.Size(), limit)
+	}
+	var buffer bytes.Buffer
+	if info.Size() > 0 {
+		buffer.Grow(int(info.Size()))
+	}
+	size, err := copyWithContext(ctx, &buffer, io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if size > limit {
+		return nil, fmt.Errorf("读取期间文件超过大小上限 %d bytes", limit)
+	}
+	return buffer.Bytes(), nil
 }
 
 // readBoundedRegularFile reads a regular file with an in-read byte cap.
