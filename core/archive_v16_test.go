@@ -74,3 +74,27 @@ func TestArchiveRecoversPublishedGzipWithoutManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+
+func TestRestoreRejectsOversizedArchiveManifest(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.sqlite3")
+	db := openTestUnifiedDB(t, source)
+	if err := db.Seal(context.Background(), time.Now().UTC().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(dir, "volume.sqlite3.gz")
+	if _, err := ArchiveSQLiteVolume(context.Background(), source, archive); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := archive + ".manifest.json"
+	if err := os.WriteFile(manifestPath, make([]byte, (1<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreSQLiteArchive(context.Background(), archive, filepath.Join(dir, "restored.sqlite3"), DefaultArchiveRestoreLimit); err == nil {
+		t.Fatal("oversized archive manifest was accepted")
+	}
+}

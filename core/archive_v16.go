@@ -33,7 +33,7 @@ type ArchiveManifest struct {
 }
 
 func hashFile(path string) (string,int64,error) {
-	f,err:=os.Open(path);if err!=nil{return "",0,err};defer f.Close()
+	f,err:=openRegularFile(path);if err!=nil{return "",0,err};defer f.Close()
 	h:=sha256.New();n,err:=io.Copy(h,f);if err!=nil{return "",n,err}
 	return hex.EncodeToString(h.Sum(nil)),n,nil
 }
@@ -272,8 +272,7 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	target,err:=filepath.Abs(targetPath);if err!=nil{return ArchiveManifest{},err}
 	if archive==target{return ArchiveManifest{},errors.New("恢复目标不能覆盖归档文件")}
 	if _,err:=os.Lstat(target);err==nil{return ArchiveManifest{},errors.New("恢复目标已存在")}else if !os.IsNotExist(err){return ArchiveManifest{},err}
-	manifestInfo,err:=os.Lstat(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)};if !manifestInfo.Mode().IsRegular(){return ArchiveManifest{},errors.New("归档清单必须是普通文件")}
-	manifestBytes,err:=os.ReadFile(archive+".manifest.json");if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
+	manifestBytes,err:=readBoundedRegularFile(archive+".manifest.json",1<<20);if err!=nil{return ArchiveManifest{},fmt.Errorf("读取归档清单失败：%w",err)}
 	var manifest ArchiveManifest
 	if err:=json.Unmarshal(manifestBytes,&manifest);err!=nil{return ArchiveManifest{},err}
 	if manifest.FormatVersion!=2||manifest.Compression!="gzip"||manifest.SchemaVersion!=UnifiedSchemaVersion||
@@ -285,7 +284,7 @@ func RestoreSQLiteArchive(ctx context.Context,archivePath,targetPath string,maxB
 	if err:=os.MkdirAll(filepath.Dir(target),0o755);err!=nil{return ArchiveManifest{},err}
 	temp,err:=os.CreateTemp(filepath.Dir(target),".sqlite-restore-*.tmp");if err!=nil{return ArchiveManifest{},err}
 	tempPath:=temp.Name();defer os.Remove(tempPath)
-	archiveFile,err:=os.Open(archive);if err!=nil{temp.Close();return ArchiveManifest{},err}
+	archiveFile,err:=openRegularFile(archive);if err!=nil{temp.Close();return ArchiveManifest{},err}
 	gz,err:=gzip.NewReader(archiveFile);if err!=nil{archiveFile.Close();temp.Close();return ArchiveManifest{},err}
 	hash:=sha256.New()
 	size,copyErr:=copyWithContext(ctx,io.MultiWriter(temp,hash),io.LimitReader(gz,maxBytes+1))
