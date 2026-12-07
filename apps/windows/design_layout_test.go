@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/lxn/walk"
+
+	"serial-tool/core"
 )
 
 func TestApprovedLayoutKeepsThreePanesAndContextByComposer(t *testing.T) {
@@ -49,5 +51,20 @@ func TestConnectionLabelsAndRelevantOptions(t *testing.T) {
 	a.mode.SetCurrentIndex(0)
 	if a.peerList.Visible() {
 		t.Fatal("serial form contains an irrelevant peer list")
+	}
+}
+
+
+func TestConnectionUIKeepsReconnectingSessionActive(t *testing.T) {
+	if !connectionUIKeepsSessionActive(core.StateConnected) {
+		t.Fatal("connected session must remain active in the UI")
+	}
+	if !connectionUIKeepsSessionActive(core.StateReconnecting) {
+		t.Fatal("reconnecting TCP session must remain active and disconnectable in the UI")
+	}
+	for _, state := range []core.ConnState{core.StateDisconnected, core.StateConnecting, core.StateError} {
+		if connectionUIKeepsSessionActive(state) {
+			t.Errorf("state %v must not be treated as an active established session", state)
+		}
 	}
 }

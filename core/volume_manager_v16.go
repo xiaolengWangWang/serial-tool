@@ -567,6 +567,9 @@ func publishUnifiedVolume(ctx context.Context, path string, identity recorder.Vo
 	if err := removeClosedSQLiteSidecars(pending); err != nil {
 		return nil, err
 	}
+	// Keep managed SQLite volume publication atomic. Do not use the
+	// diagnostic-export copy fallback here: a crash during a copy to the final
+	// filename could leave an incomplete volume that blocks store recovery.
 	if err := publishFileNoReplace(pending, path); err != nil {
 		return nil, fmt.Errorf("发布新分卷失败：%w", err)
 	}
