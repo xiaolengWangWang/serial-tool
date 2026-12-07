@@ -20,7 +20,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -57,7 +57,7 @@ jobs:
           ./scripts/build-release.ps1 -SkipTagCheck
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         with:
           name: commbox-windows-full-zip-${{ github.sha }}
@@ -70,7 +70,7 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
           ./scripts/compress-windows.ps1 -SourceArchive "build/release/CommBox-$version-Windows-x64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
         with:
           name: commbox-windows-preview-${{ github.sha }}
