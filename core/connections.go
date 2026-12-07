@@ -117,6 +117,10 @@ func (e *Engine) newPacket(direction, transport, connectionID, endpoint, source,
 	e.Lock()
 	epoch := e.epoch
 	e.Unlock()
+	return e.newPacketAt(epoch,direction,transport,connectionID,endpoint,source,leg,data)
+}
+
+func (e *Engine) newPacketAt(epoch uint64,direction,transport,connectionID,endpoint,source,leg string,data []byte)Packet{
 	return Packet{
 		epoch:        epoch,
 		SessionKey:   fmt.Sprintf("%s-%d", e.idPrefix, epoch),
@@ -188,7 +192,7 @@ func (e *Engine) SendToConnection(id string, data []byte) error {
 	if err := e.writeTCP(c, data); err != nil {
 		return err
 	}
-	e.storeSentPacket(e.newPacket("TX", "TCP", c.id, c.conn.RemoteAddr().String(), "发送", "network", data))
+	e.storeSentPacket(e.newPacketAt(c.epoch,"TX","TCP",c.id,c.conn.RemoteAddr().String(),"发送","network",data))
 	return nil
 }
 
@@ -221,6 +225,17 @@ func (e *Engine) UDPPeers() []ConnectionInfo {
 func (e *Engine) udpPeerFor(address string, local string) *udpPeerState {
 	e.Lock()
 	defer e.Unlock()
+	return e.udpPeerLocked(address,local)
+}
+
+func (e *Engine) udpPeerForEpoch(epoch uint64,address,local string)*udpPeerState{
+	e.Lock()
+	defer e.Unlock()
+	if e.epoch!=epoch{return nil}
+	return e.udpPeerLocked(address,local)
+}
+
+func (e *Engine) udpPeerLocked(address,local string)*udpPeerState{
 	if e.udpPeers == nil {
 		e.udpPeers = make(map[string]*udpPeerState)
 	}
@@ -247,8 +262,8 @@ func (e *Engine) SendToUDP(address string, data []byte) error {
 	if err := e.writeUDP(conn, epoch, peer, data); err != nil {
 		return err
 	}
-	state := e.udpPeerFor(peer.String(), conn.LocalAddr().String())
-	e.storeSentPacket(e.newPacket("TX", "UDP", state.id, peer.String(), "发送", "network", data))
+	state := e.udpPeerForEpoch(epoch,peer.String(),conn.LocalAddr().String())
+	if state!=nil{e.storeSentPacket(e.newPacketAt(epoch,"TX","UDP",state.id,peer.String(),"发送","network",data))}
 	return nil
 }
 

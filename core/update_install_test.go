@@ -118,7 +118,7 @@ func TestInstallZipReplacesFiles(t *testing.T) {
 // 删不掉的旧文件(旧进程还没退出)留在清单里,下次再删;已删掉的从清单里去掉。
 func TestCleanupKeepsUndeletedOldFiles(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"a.exe.old": "1"})
+	writeFiles(t, dir, map[string]string{"a.exe.old": "1", "a.exe": "new"})
 	if err := os.Mkdir(filepath.Join(dir, "busy.exe.old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -148,8 +148,9 @@ func TestReadOldFilesIgnoresUnsafeNames(t *testing.T) {
 // 中途失败时把已替换的文件全部换回去,程序目录保持原样。
 func TestInstallZipRollsBack(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"CommBox.exe": "old exe", "sub": "这是个文件,挡住同名目录"})
-	pkg := writeZip(t, [][2]string{{"CommBox.exe", "new exe"}, {"sub/a.txt", "x"}})
+	writeFiles(t, dir, map[string]string{"CommBox.exe": "old exe"})
+	if err:=os.Mkdir(filepath.Join(dir,"README-Windows.txt"),0700);err!=nil{t.Fatal(err)}
+	pkg := writeZip(t, [][2]string{{"CommBox.exe", "new exe"}, {"README-Windows.txt", "x"}})
 
 	if _, err := installZip(pkg, dir); err == nil {
 		t.Fatal("目标路径被文件挡住时应报错")
@@ -201,4 +202,46 @@ func TestCanInstallUpdateNeedsCommBoxExe(t *testing.T) {
 	if _, err := InstallUpdate("x.zip"); err != ErrUpdateUnsupported {
 		t.Fatalf("应返回 ErrUpdateUnsupported, 得到 %v", err)
 	}
+}
+
+func TestAuditInstallLockAndRecoveryBackup(t *testing.T) {
+	dir:=t.TempDir()
+	writeFiles(t,dir,map[string]string{"CommBox.exe":"old","missing.exe.old":"recovery"})
+	pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"}})
+	release,err:=acquireUpdateInstallLock(dir);if err!=nil{t.Fatal(err)}
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("concurrent install accepted")}
+	addOldFiles(dir,[]string{"missing.exe.old"})
+	cleanupUpdateDir(dir)
+	release()
+	cleanupUpdateDir(dir)
+	if got:=readFile(t,filepath.Join(dir,"missing.exe.old"));got!="recovery"{t.Fatal("recovery backup lost")}
+	writeFiles(t,dir,map[string]string{"CommBox.exe.old":"earlier"})
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("existing backup overwritten")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe.old"));got!="earlier"{t.Fatal("backup changed")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="old"{t.Fatal("program changed")}
+}
+
+func TestAuditRejectReservedPathsAndMissingTargetRecovery(t *testing.T) {
+	for _,name:=range []string{updateLockName+"/x",updateOldList,"CommBox.exe.old","file.","file "} {
+		dir:=t.TempDir()
+		writeFiles(t,dir,map[string]string{"CommBox.exe":"original"})
+		pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"},{name,"unsafe"}})
+		if _,err:=installZip(pkg,dir);err==nil{t.Fatalf("accepted reserved path %q",name)}
+		if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="original"{t.Fatal("program changed")}
+	}
+	dir:=t.TempDir()
+	writeFiles(t,dir,map[string]string{"CommBox.exe.old":"recover me"})
+	pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"}})
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("interrupted installation was concealed")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe.old"));got!="recover me"{t.Fatal("backup changed")}
+	if _,err:=os.Stat(filepath.Join(dir,"CommBox.exe"));!os.IsNotExist(err){t.Fatal("unexpected program replacement")}
+}
+
+func TestAuditPackageAllowlistProtectsWorkspace(t *testing.T){
+	dir:=t.TempDir()
+	writeFiles(t,dir,map[string]string{"CommBox.exe":"current","workspace.json":"user data"})
+	pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"},{"workspace.json","overwrite"}})
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("unexpected package file accepted")}
+	if got:=readFile(t,filepath.Join(dir,"workspace.json"));got!="user data"{t.Fatal("workspace changed")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="current"{t.Fatal("program changed")}
 }

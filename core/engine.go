@@ -249,8 +249,11 @@ func (e *Engine) storeSent(data []byte) {
 }
 
 func (e *Engine) storeSentPacket(packet Packet) {
+	e.Lock()
+	if packet.epoch!=e.epoch{e.Unlock();return}
 	atomic.AddUint64(&e.txCount, 1)
 	atomic.AddUint64(&e.txBytes, uint64(len(packet.Data)))
+	e.Unlock()
 	if err := e.emitPacket(packet); err != nil {
 		e.emitLog("SQLite 发送记录写入失败: " + err.Error())
 	}
@@ -1088,6 +1091,7 @@ func (e *Engine) emitPacket(packet Packet) error {
 	}
 	e.Lock()
 	fn := e.onPacket
+	if packet.epoch!=e.epoch{fn=nil}
 	e.Unlock()
 	if fn != nil {
 		callback := packet
@@ -1190,7 +1194,8 @@ func (e *Engine) writeTCP(connection *trackedConnection, data []byte) error {
 	}
 	connection.writeMu.Lock()
 	defer connection.writeMu.Unlock()
-	_ = connection.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if !e.isActiveConnection(connection){return errors.New("TCP Connection 已断开")}
+	if err:=connection.conn.SetWriteDeadline(time.Now().Add(5*time.Second));err!=nil{return err}
 	n, err := connection.conn.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
@@ -1235,8 +1240,8 @@ func (e *Engine) sendUDPBridge(data []byte, epoch uint64) error {
 	if err := e.writeUDP(conn, epoch, peer, data); err != nil {
 		return err
 	}
-	state := e.udpPeerFor(peer.String(), conn.LocalAddr().String())
-	e.recordPacket(e.newPacket("TX", "UDP", state.id, peer.String(), "SERIAL→NET", "network", data))
+	state := e.udpPeerForEpoch(epoch,peer.String(),conn.LocalAddr().String())
+	if state!=nil{e.recordPacket(e.newPacketAt(epoch,"TX","UDP",state.id,peer.String(),"SERIAL→NET","network",data))}
 	return nil
 }
 
@@ -1266,9 +1271,11 @@ func (e *Engine) writeUDP(conn *net.UDPConn, epoch uint64, peer *net.UDPAddr, da
 		atomic.AddUint64(&e.networkTXBytes, uint64(n))
 	}
 	if err == nil {
-		state := e.udpPeerFor(peer.String(), conn.LocalAddr().String())
-		atomic.AddUint64(&state.txCount, 1)
-		atomic.AddUint64(&state.txBytes, uint64(n))
+		state := e.udpPeerForEpoch(epoch,peer.String(),conn.LocalAddr().String())
+		if state!=nil{
+			atomic.AddUint64(&state.txCount, 1)
+			atomic.AddUint64(&state.txBytes, uint64(n))
+		}
 	}
 	return err
 }

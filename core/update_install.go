@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -84,24 +83,23 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 	rels := make([]string, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	var total uint64
-	for i, f := range entries {
-		if strings.HasSuffix(f.Name, "/") {
-			continue
+	// Full and GUI-only Windows packages are both flat. Do not allow the
+	// package to replace a workspace, custom driver or arbitrary user file.
+	allowed:=map[string]bool{
+		"CommBox.exe":true,"CommBox-CLI.exe":true,"VirtualCOM-GUI.exe":true,"VirtualCOM.exe":true,
+		"README-Windows.txt":true,"VirtualCOM使用说明.md":true,"CommBox使用手册.md":true,
+		"SHA256SUMS.txt":true,"PACKAGE-GUI.txt":true,
+	}
+	for i,f:=range entries{
+		if !allowed[f.Name] || !f.Mode().IsRegular() || !filepath.IsLocal(f.Name){
+			return nil,fmt.Errorf("安装包包含不允许的文件: %s",f.Name)
 		}
-		clean := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
-		if path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
-			return nil, fmt.Errorf("安装包里的路径不安全: %s", f.Name)
-		}
-		if !f.Mode().IsRegular() || f.UncompressedSize64 > maxUpdateArchiveUncompressed-total {
-			return nil, errors.New("安装包文件类型或解压大小不安全")
-		}
-		total += f.UncompressedSize64
-		key := strings.ToLower(clean)
-		if _, ok := seen[key]; ok {
-			return nil, errors.New("安装包包含重复文件")
-		}
-		seen[key] = struct{}{}
-		rels[i] = filepath.FromSlash(clean)
+		if f.UncompressedSize64>maxUpdateArchiveUncompressed-total{return nil,errors.New("安装包解压大小超出限制")}
+		total+=f.UncompressedSize64
+		key:=strings.ToLower(f.Name)
+		if _,ok:=seen[key];ok{return nil,errors.New("安装包包含重复文件")}
+		seen[key]=struct{}{}
+		rels[i]=f.Name
 	}
 	return rels, nil
 }
@@ -109,7 +107,23 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 // installZip 把 zip 里的文件装进 dir。Windows 不能覆盖正在运行的 exe,但可以改名:
 // 旧文件改名为 *.old,新文件放到原位置,任何一步失败都把已改名的文件改回来。
 // 用户数据在 %APPDATA%\CommBox,不在程序目录,不受影响。
+// A directory reservation is atomic across processes. After a crash it is
+// intentionally left in place; an operator must verify recovery before removal.
+const updateLockName = ".commbox-update-lock"
+
+func acquireUpdateInstallLock(dir string) (func(), error) {
+	lock := filepath.Join(dir, updateLockName)
+	if err := os.Mkdir(lock, 0700); err != nil {
+		return nil, fmt.Errorf("更新目录被占用或存在待恢复锁 %s: %w", lock, err)
+	}
+	return func(){ _ = os.Remove(lock) }, nil
+}
+
 func installZip(pkg, dir string) (string, error) {
+	release, err := acquireUpdateInstallLock(dir)
+	if err != nil { return "", err }
+	needsRecovery := false
+	defer func(){if !needsRecovery {release()}}()
 	z, err := zip.OpenReader(pkg)
 	if err != nil {
 		return "", fmt.Errorf("安装包不是有效的 zip: %w", err)
@@ -120,12 +134,11 @@ func installZip(pkg, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stage := filepath.Join(dir, updateStageDir)
-	os.RemoveAll(stage)
-	if err := os.MkdirAll(stage, 0o755); err != nil {
+	stage, err := os.MkdirTemp(dir, updateStageDir+"-")
+	if err != nil {
 		return "", fmt.Errorf("程序目录不能写入(%w),请下载安装包后手动解压覆盖", err)
 	}
-	defer os.RemoveAll(stage)
+	defer func(){if !needsRecovery {_ = os.RemoveAll(stage)}}()
 
 	var files []string // 相对 dir 的路径
 	hasMain := false
@@ -148,36 +161,37 @@ func installZip(pkg, dir string) (string, error) {
 		return "", fmt.Errorf("安装包里没有 %s", updateMainExe)
 	}
 
-	type moved struct{ target, old string }
-	var done []moved
-	rollback := func() {
-		for i := len(done) - 1; i >= 0; i-- {
-			os.Remove(done[i].target)
-			if done[i].old != "" {
-				os.Rename(done[i].old, done[i].target)
-			}
+	var done []updateMoved
+	rollback := func(cause error) error {
+		recoveryErr:=rollbackUpdateFiles(done,os.Remove,os.Rename)
+		if recoveryErr!=nil {
+			needsRecovery=true
+			return errors.Join(cause,recoveryErr,fmt.Errorf("更新回滚未完成，保留锁和暂存目录: %s",stage))
 		}
+		return cause
 	}
 	for _, rel := range files {
-		target := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			rollback()
-			return "", err
+		target := filepath.Join(dir,rel)
+		for p := filepath.Dir(rel); p != "."; p = filepath.Dir(p) {
+			info, err := os.Lstat(filepath.Join(dir,p))
+			if os.IsNotExist(err) { continue }
+			if err != nil { return "", rollback(err) }
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 { return "", rollback(fmt.Errorf("不安全的安装目录: %s",p)) }
 		}
-		m := moved{target: target}
-		if _, err := os.Stat(target); err == nil {
-			m.old = target + updateOldSuffix
-			os.Remove(m.old) // 上次更新换下来、还没删掉的
-			if err := os.Rename(target, m.old); err != nil {
-				rollback()
-				return "", fmt.Errorf("不能替换 %s(%w),请关掉占用它的程序后重试,或下载安装包手动更新", rel, err)
-			}
-		}
-		done = append(done, m)
-		if err := os.Rename(filepath.Join(stage, rel), target); err != nil {
-			rollback()
-			return "", fmt.Errorf("不能写入 %s: %w", rel, err)
-		}
+		if err := os.MkdirAll(filepath.Dir(target),0o755); err != nil { return "", rollback(err) }
+		m := updateMoved{target:target}
+		// Even if the live target is absent, an existing backup is evidence
+		// of an interrupted install. Do not conceal it with a new version.
+		if _, err := os.Lstat(target+updateOldSuffix); err == nil {
+			return "",rollback(fmt.Errorf("存在待恢复备份: %s",target+updateOldSuffix))
+		} else if !os.IsNotExist(err) { return "",rollback(err) }
+		if info, err := os.Lstat(target); err == nil {
+			if !info.Mode().IsRegular() { return "", rollback(fmt.Errorf("安装目标不是普通文件: %s",rel)) }
+			m.old = target+updateOldSuffix
+			if err := os.Rename(target,m.old); err != nil { return "", rollback(err) }
+		} else if !os.IsNotExist(err) { return "", rollback(err) }
+		done = append(done,m)
+		if err := os.Rename(filepath.Join(stage,rel),target); err != nil { return "", rollback(err) }
 	}
 	var old []string
 	for _, m := range done {
@@ -195,7 +209,14 @@ func addOldFiles(dir string, old []string) {
 	seen := map[string]bool{}
 	var names []string
 	for _, name := range append(readOldFiles(list), old...) {
-		name = filepath.Base(name)
+		// The cleanup list only owns root-level files. Never reduce a nested
+		// backup to its basename: that could delete an unrelated root file.
+		if filepath.IsAbs(name) {
+			rel,err:=filepath.Rel(dir,name)
+			if err!=nil || filepath.Dir(rel)!="." {continue}
+			name=rel
+		}
+		if filepath.Base(name)!=name || strings.ContainsAny(name,"/\\:") || !strings.HasSuffix(name,updateOldSuffix){continue}
 		if !seen[name] {
 			seen[name] = true
 			names = append(names, name)
@@ -245,17 +266,24 @@ func CleanupUpdate() {
 		return
 	}
 	cleanupUpdateDir(dir)
-	os.RemoveAll(UpdateCacheDir())
+	// Downloads can belong to a different running instance; never purge them here.
 }
 
 func cleanupUpdateDir(dir string) {
-	os.RemoveAll(filepath.Join(dir, updateStageDir))
+	release, err := acquireUpdateInstallLock(dir)
+	if err != nil { return }
+	defer release()
+	// Do not delete a crashed install's stage; retain it for manual recovery.
 	list := filepath.Join(dir, updateOldList)
 	var left []string
 	for _, name := range readOldFiles(list) {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			left = append(left, name)
-		}
+		backup := filepath.Join(dir,name)
+		info, err := os.Lstat(backup)
+		if os.IsNotExist(err) { continue }
+		if err != nil || !info.Mode().IsRegular() { left = append(left,name);continue }
+		target, err := os.Lstat(strings.TrimSuffix(backup,updateOldSuffix))
+		if err != nil || !target.Mode().IsRegular() { left=append(left,name);continue }
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) { left = append(left,name) }
 	}
 	if len(left) == 0 {
 		os.Remove(list)
@@ -269,4 +297,23 @@ func StartInstalledUpdate(exe string) error {
 	cmd := exec.Command(exe)
 	cmd.Dir = filepath.Dir(exe)
 	return cmd.Start()
+}
+
+type updateMoved struct{target,old string}
+
+// rollbackUpdateFiles returns only rollback failures. The caller retains the
+// install reservation and staging evidence whenever recovery is incomplete.
+func rollbackUpdateFiles(done []updateMoved,remove func(string)error,rename func(string,string)error) error {
+	var failure error
+	for i:=len(done)-1;i>=0;i--{
+		m:=done[i]
+		if err:=remove(m.target);err!=nil&&!os.IsNotExist(err){
+			failure=errors.Join(failure,fmt.Errorf("回滚删除 %s: %w",m.target,err))
+			continue
+		}
+		if m.old!=""{
+			if err:=rename(m.old,m.target);err!=nil{failure=errors.Join(failure,fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err))}
+		}
+	}
+	return failure
 }

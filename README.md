@@ -132,7 +132,7 @@ macOS/Linux 使用 PTY，无需额外驱动。Windows 不提供 TCP→虚拟串�
 
 ## 数据存储（SQLite v1.6.0 / Schema v2）
 
-CommBox v1.1.2 使用新的统一通信事件库。新库采用独立的 Schema v2，不兼容旧版 `events` 表结构；启动时不会自动修改、迁移或导入旧数据库。升级前请备份现场数据，旧数据库文件会保留在原位置。
+CommBox v1.1.3 使用新的统一通信事件库。新库采用独立的 Schema v2，不兼容旧版 `events` 表结构；启动时不会自动修改、迁移或导入旧数据库。升级前请备份现场数据，旧数据库文件会保留在原位置。
 
 | 数据表 | 用途 |
 |---|---|
@@ -166,7 +166,7 @@ Recorder 写入失败时会保留失败批次 Sidecar，最大 256 MiB，并记�
 
 ## 构建
 
-本仓库支持 Windows、macOS、Linux 和 Android 构建。CommBox v1.1.2 桌面正式交付范围为五个平台目标：Windows x64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64；Linux 交付为命令行版。
+本仓库支持 Windows、macOS、Linux 和 Android 构建。CommBox v1.1.3 桌面正式交付范围为五个平台目标：Windows x64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64；Linux 交付为命令行版。
 
 GitHub Actions 的 `Build and release CommBox` 工作流可手动运行，`scope` 默认是 `windows`。选择 `desktop` 会构建上述五个平台；选择 `all` 会额外构建 Android；`windows-android` 则构建 Windows 与 Android。正式发布还要求 Windows/macOS GUI、真实串口 loopback 和存储压力验收确认。所有构建、Race Detector、安装包检查及 SHA256 校验通过后，才允许创建正式 Release。macOS / Linux 本机打包入口为 `bash scripts/build-unix.sh`。
 
