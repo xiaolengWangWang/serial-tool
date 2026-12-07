@@ -21,8 +21,12 @@ else
 fi
 if existing=$(gh release view "$tag" --json isDraft,tagName,targetCommitish,assets); then
   jq -e --arg tag "$tag" '.tagName == $tag' <<< "$existing"
-  # A published release may be repaired only when the immutable tag still points
-  # at the exact source commit used for the replacement binaries.
+  # Published assets are immutable even if the tag still points at the same SHA.
+  # Only an unpublished draft may be retried. Use a new version for repairs.
+  if ! jq -e '.isDraft == true' <<< "$existing" >/dev/null; then
+    echo "Release $tag is already published; refusing to replace its assets" >&2
+    exit 1
+  fi
   git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
   test "$(git rev-parse "$tag^{commit}")" = "$sha"
   while IFS= read -r name; do
