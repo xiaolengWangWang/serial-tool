@@ -132,7 +132,8 @@ func acquireUpdateInstallLock(dir string) (func(), error) {
 func installZip(pkg, dir string) (string, error) {
 	release, err := acquireUpdateInstallLock(dir)
 	if err != nil { return "", err }
-	defer release()
+	needsRecovery := false
+	defer func(){if !needsRecovery {release()}}()
 	z, err := zip.OpenReader(pkg)
 	if err != nil {
 		return "", fmt.Errorf("安装包不是有效的 zip: %w", err)
@@ -147,7 +148,7 @@ func installZip(pkg, dir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("程序目录不能写入(%w),请下载安装包后手动解压覆盖", err)
 	}
-	defer os.RemoveAll(stage)
+	defer func(){if !needsRecovery {_ = os.RemoveAll(stage)}}()
 
 	var files []string // 相对 dir 的路径
 	hasMain := false
@@ -170,13 +171,12 @@ func installZip(pkg, dir string) (string, error) {
 		return "", fmt.Errorf("安装包里没有 %s", updateMainExe)
 	}
 
-	type moved struct{ target, old string }
-	var done []moved
+	var done []updateMoved
 	rollback := func(cause error) error {
-		for i := len(done)-1; i >= 0; i-- {
-			m := done[i]
-			if err := os.Remove(m.target); err != nil && !os.IsNotExist(err) { cause = errors.Join(cause, fmt.Errorf("回滚删除 %s: %w",m.target,err)); continue }
-			if m.old != "" { if err := os.Rename(m.old,m.target); err != nil { cause = errors.Join(cause, fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err)) } }
+		recoveryErr:=rollbackUpdateFiles(done,os.Remove,os.Rename)
+		if recoveryErr!=nil {
+			needsRecovery=true
+			return errors.Join(cause,recoveryErr,fmt.Errorf("更新回滚未完成，保留锁和暂存目录: %s",stage))
 		}
 		return cause
 	}
@@ -189,7 +189,7 @@ func installZip(pkg, dir string) (string, error) {
 			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 { return "", rollback(fmt.Errorf("不安全的安装目录: %s",p)) }
 		}
 		if err := os.MkdirAll(filepath.Dir(target),0o755); err != nil { return "", rollback(err) }
-		m := moved{target:target}
+		m := updateMoved{target:target}
 		// Even if the live target is absent, an existing backup is evidence
 		// of an interrupted install. Do not conceal it with a new version.
 		if _, err := os.Lstat(target+updateOldSuffix); err == nil {
@@ -219,7 +219,14 @@ func addOldFiles(dir string, old []string) {
 	seen := map[string]bool{}
 	var names []string
 	for _, name := range append(readOldFiles(list), old...) {
-		name = filepath.Base(name)
+		// The cleanup list only owns root-level files. Never reduce a nested
+		// backup to its basename: that could delete an unrelated root file.
+		if filepath.IsAbs(name) {
+			rel,err:=filepath.Rel(dir,name)
+			if err!=nil || filepath.Dir(rel)!="." {continue}
+			name=rel
+		}
+		if filepath.Base(name)!=name || strings.ContainsAny(name,"/\\:") || !strings.HasSuffix(name,updateOldSuffix){continue}
 		if !seen[name] {
 			seen[name] = true
 			names = append(names, name)
@@ -300,4 +307,23 @@ func StartInstalledUpdate(exe string) error {
 	cmd := exec.Command(exe)
 	cmd.Dir = filepath.Dir(exe)
 	return cmd.Start()
+}
+
+type updateMoved struct{target,old string}
+
+// rollbackUpdateFiles returns only rollback failures. The caller retains the
+// install reservation and staging evidence whenever recovery is incomplete.
+func rollbackUpdateFiles(done []updateMoved,remove func(string)error,rename func(string,string)error) error {
+	var failure error
+	for i:=len(done)-1;i>=0;i--{
+		m:=done[i]
+		if err:=remove(m.target);err!=nil&&!os.IsNotExist(err){
+			failure=errors.Join(failure,fmt.Errorf("回滚删除 %s: %w",m.target,err))
+			continue
+		}
+		if m.old!=""{
+			if err:=rename(m.old,m.target);err!=nil{failure=errors.Join(failure,fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err))}
+		}
+	}
+	return failure
 }
