@@ -270,6 +270,13 @@ func TestStaleTCPDisconnectEventCannotEnterReplacementSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
+	closedCallbacks := make(chan struct{}, 1)
+	engine.SetOnClosed(func(epoch uint64) {
+		if engine.IsCurrentDisconnectedEpoch(epoch) {
+			engine.Disconnect()
+		}
+		closedCallbacks <- struct{}{}
+	})
 	if err := engine.Connect(Config{Mode: ModeTCPClient, Address: listener.Addr().String()}); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +295,16 @@ func TestStaleTCPDisconnectEventCannotEnterReplacementSession(t *testing.T) {
 	}
 	replacementSession := engine.store.CurrentSessionUID()
 	close(release)
+	select {
+	case <-closedCallbacks:
+		t.Fatal("stale passive-close callback ran against the replacement session")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got := engine.Stats().State; got != StateConnected {
+		t.Fatalf("replacement connection state = %v, want StateConnected", got)
+	}
 	assertNoDisconnectEvent(t, engine, replacementSession)
+	assertSessionRemainsOpen(t, engine, replacementSession)
 }
 
 func assertNoDisconnectEvent(t *testing.T, engine *Engine, sessionUID string) {
@@ -344,7 +360,12 @@ func TestPassiveCloseThenUIDisconnectIsNotReportedAsUser(t *testing.T) {
 	}
 	defer engine.Close()
 	closed := make(chan struct{})
-	engine.SetOnClosed(func() { engine.Disconnect(); close(closed) })
+	engine.SetOnClosed(func(epoch uint64) {
+		if engine.IsCurrentDisconnectedEpoch(epoch) {
+			engine.Disconnect()
+		}
+		close(closed)
+	})
 	if err := engine.Connect(Config{Mode: ModeTCPClient, Address: listener.Addr().String()}); err != nil {
 		t.Fatal(err)
 	}
@@ -458,5 +479,23 @@ func TestDisconnectEndsSessionWhenAlreadyDisconnected(t *testing.T) {
 	}
 	if !endedAt.Valid || endedAt.Int64 <= 0 {
 		t.Fatalf("session %s remained OPEN after Disconnect from StateDisconnected: ended_at=%v", sessionUID, endedAt)
+	}
+}
+
+
+func assertSessionRemainsOpen(t *testing.T, engine *Engine, sessionUID string) {
+	t.Helper()
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var endedAt sql.NullInt64
+	if err := db.QueryRow("SELECT ended_at FROM sessions WHERE session_uid=?", sessionUID).Scan(&endedAt); err != nil {
+		t.Fatal(err)
+	}
+	if endedAt.Valid {
+		t.Fatalf("replacement session %s was unexpectedly closed at %d", sessionUID, endedAt.Int64)
 	}
 }
