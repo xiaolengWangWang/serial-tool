@@ -117,4 +117,4 @@
 - [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
 - [ ] 发布负责人确认全部必需验收项
 
-PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档同步 PR #16 已合并 main（提交 `0951f98`）；合并只包含验收记录，不修改产品代码、SQLite Schema、发布工作流或 Tag。
+PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已基于合并后的产品代码同步并完成五平台候选构建；后续仅同步验收文档，不修改产品代码。该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档同步 PR #16 已合并 main（提交 `0951f98`）；合并只包含验收记录，不修改产品代码、SQLite Schema、发布工作流或 Tag。
