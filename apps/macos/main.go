@@ -158,7 +158,15 @@ func GoValidateSend(input *C.char, asHex C.int, eol *C.char) *C.char {
 	return C.CString(string(raw))
 }
 
-func onClosed() { C.UIConnectionClosed() }
+func onClosed(epoch uint64) { C.UIConnectionClosed(C.ulonglong(epoch)) }
+
+//export GoIsCurrentDisconnectedEpoch
+func GoIsCurrentDisconnectedEpoch(epoch C.ulonglong) C.int {
+	if engine != nil && engine.IsCurrentDisconnectedEpoch(uint64(epoch)) {
+		return 1
+	}
+	return 0
+}
 
 func onLog(text string) {
 	s := C.CString("\n[" + text + "]\n")

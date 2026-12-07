@@ -5,7 +5,8 @@ void RunApp(void);
 void UIAppend(const char *text);
 void UIAppendLog(const char *text);
 void UIMonitorAppendJSON(const char *json);
-void UIConnectionClosed(void);
+void UIConnectionClosed(unsigned long long epoch);
+int GoIsCurrentDisconnectedEpoch(unsigned long long epoch);
 // Update download progress; total may be 0 when unknown.
 void UIUpdateProgress(long long done, long long total);
 // Packet display fields: timestamp, direction, HEX, ASCII, type, byte length.

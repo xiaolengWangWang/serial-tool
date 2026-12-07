@@ -71,7 +71,7 @@ type Engine struct {
 	onData            func(string, []byte)
 	onPacket          func(Packet)
 	onLog             func(string)
-	onClosed          func()
+	onClosed          func(uint64)
 	mode              Mode
 	httpURL           string
 	httpClient        *http.Client
@@ -133,25 +133,54 @@ func (e *Engine) sessionTrafficLocked() trafficCounters {
 
 // SetOnClosed 注册"连接被动断开"回调(远端关闭、串口拔出、监听出错等,
 // 不含用户主动 Disconnect)。用于让 UI 同步回未连接状态。
-func (e *Engine) SetOnClosed(fn func()) {
+func (e *Engine) SetOnClosed(fn func(uint64)) {
 	e.Lock()
 	e.onClosed = fn
 	e.Unlock()
 }
 
-// markPassiveClosed 在被动断开、已记下真实原因之后把状态置为未连接。两端 UI
-// 收到 onClosed 都会再调 Disconnect 收尾,若状态仍是已连接,Disconnect 会再补
-// 一条"用户在本程序上断开",与刚记下的对端断开/监听错误自相矛盾。
-func (e *Engine) markPassiveClosed() {
-	atomic.StoreInt32(&e.state, int32(StateDisconnected))
+// IsCurrentDisconnectedEpoch prevents a delayed UI callback from disconnecting a
+// replacement connection after the original session has already been closed.
+func (e *Engine) IsCurrentDisconnectedEpoch(epoch uint64) bool {
+	e.Lock()
+	defer e.Unlock()
+	return e.epoch == epoch && ConnState(atomic.LoadInt32(&e.state)) == StateDisconnected
 }
 
-func (e *Engine) notifyClosed() {
+// recordPassiveDisconnectEvent atomically records the passive-close event and
+// marks the same epoch disconnected before another Connect can rotate the session.
+func (e *Engine) recordPassiveDisconnectEvent(epoch uint64, message string) bool {
+	packet := e.newPacket("EVENT", "", "", "", "断开", "", []byte(message))
+	packet.epoch = epoch
+	packet.SessionKey = fmt.Sprintf("%s-%d", e.idPrefix, epoch)
+
 	e.Lock()
+	if e.epoch != epoch {
+		e.Unlock()
+		return false
+	}
+	atomic.StoreInt32(&e.state, int32(StateDisconnected))
+	err := e.store.Record(packet)
+	e.Unlock()
+	if err != nil {
+		e.emitLog("SQLite 事件写入失败: " + err.Error())
+	}
+	if err := e.store.EndSessionUID(packet.SessionKey); err != nil {
+		e.emitLog("SQLite 会话关闭失败: " + err.Error())
+	}
+	return true
+}
+
+func (e *Engine) notifyClosed(epoch uint64) {
+	e.Lock()
+	if e.epoch != epoch || ConnState(atomic.LoadInt32(&e.state)) != StateDisconnected {
+		e.Unlock()
+		return
+	}
 	fn := e.onClosed
 	e.Unlock()
 	if fn != nil {
-		fn()
+		fn(epoch)
 	}
 }
 
@@ -648,8 +677,8 @@ func serialMode(cfg Config) *serial.Mode {
 }
 
 func (e *Engine) Disconnect() {
-	previous := ConnState(atomic.SwapInt32(&e.state, int32(StateDisconnected)))
 	e.Lock()
+	previous := ConnState(atomic.SwapInt32(&e.state, int32(StateDisconnected)))
 	sessionKey := fmt.Sprintf("%s-%d", e.idPrefix, e.epoch)
 	e.epoch++
 	stop := e.reconnectStop
@@ -692,9 +721,9 @@ func (e *Engine) Disconnect() {
 		}
 		e.emitLog(msg)
 		e.recordEventForSession(sessionKey, msg)
-		if err := e.store.EndSessionUID(sessionKey); err != nil {
-			e.emitLog("SQLite 会话关闭失败: " + err.Error())
-		}
+	}
+	if err := e.store.EndSessionUID(sessionKey); err != nil {
+		e.emitLog("SQLite 会话关闭失败: " + err.Error())
 	}
 	if p != nil {
 		_ = p.Close()
@@ -800,10 +829,12 @@ func (e *Engine) acceptLoop(listener net.Listener, epoch uint64) {
 			e.Unlock()
 			if active {
 				msg := "TCP 监听错误: " + err.Error()
-				e.emitLog(msg)
-				e.recordEventAt(epoch, msg)
-				e.markPassiveClosed()
-				e.notifyClosed()
+				if closed := e.recordPassiveDisconnectEvent(epoch, msg); closed {
+					e.emitLog(msg)
+					e.notifyClosed(epoch)
+				} else {
+					e.emitLog(msg)
+				}
 			}
 			return
 		}
@@ -853,17 +884,20 @@ func (e *Engine) readTCP(connection *trackedConnection) {
 					RXCount: atomic.LoadUint64(&connection.rxCount),
 					TXCount: atomic.LoadUint64(&connection.txCount),
 				}, reason)
-			e.emitLog(msg)
-			e.recordEventAt(connection.epoch, msg)
-			if mode == ModeTCPClient {
-				if reconnect {
+			if mode == ModeTCPClient && !reconnect {
+				closed := e.recordPassiveDisconnectEvent(connection.epoch, msg)
+				e.emitLog(msg)
+				if closed {
+					e.notifyClosed(connection.epoch)
+				}
+			} else {
+				e.emitLog(msg)
+				e.recordEventAt(connection.epoch, msg)
+				if mode == ModeTCPClient && reconnect {
 					// 被动断开,自动重连(指数退避);UI 通过状态栏观察状态
 					atomic.StoreInt32(&e.state, int32(StateReconnecting))
 					e.emitLog("TCP 连接断开,自动重连中...")
 					go e.reconnectTCP(connection.epoch, stop)
-				} else {
-					e.markPassiveClosed()
-					e.notifyClosed()
 				}
 			}
 		}
@@ -937,10 +971,12 @@ func (e *Engine) readUDP(conn *net.UDPConn, epoch uint64) {
 			e.Unlock()
 			if active {
 				msg := "UDP 监听错误: " + err.Error()
-				e.emitLog(msg)
-				e.recordEventAt(epoch, msg)
-				e.markPassiveClosed()
-				e.notifyClosed()
+				if closed := e.recordPassiveDisconnectEvent(epoch, msg); closed {
+					e.emitLog(msg)
+					e.notifyClosed(epoch)
+				} else {
+					e.emitLog(msg)
+				}
 			}
 			return
 		}
@@ -974,16 +1010,18 @@ func (e *Engine) readSerial(p io.ReadWriteCloser, epoch uint64) {
 			traffic := e.sessionTrafficLocked()
 			if active {
 				e.port = nil
-				atomic.StoreInt32(&e.state, int32(StateDisconnected))
 			}
 			e.Unlock()
 			if active {
 				reason := classifySerialDisconnect(err, false)
 				msg := serialDisconnectLine(endpoint, time.Since(time.Unix(0, atomic.LoadInt64(&e.startedAt))),
 					traffic.serialRX, traffic.serialTX, reason)
-				e.emitLog(msg)
-				e.recordEventAt(epoch, msg)
-				e.notifyClosed()
+				if closed := e.recordPassiveDisconnectEvent(epoch, msg); closed {
+					e.emitLog(msg)
+					e.notifyClosed(epoch)
+				} else {
+					e.emitLog(msg)
+				}
 			}
 			return
 		}
