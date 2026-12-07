@@ -12,7 +12,7 @@
 - 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
 - PR #15：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，已于 2026-12-07 07:11:55 UTC Squash 合并。
 - main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`；合并后 CommBox CI Run `47769883124` 的 Windows 2025、Ubuntu 24.04 和 Linux Race 均通过。
-- 正式候选分支：`release/commbox-v1.1.2`，当前 HEAD `c939dd63a5cb443b6d1d12e9e1474bb08e3348b2`；同步 main 后重新构建五平台候选包。
+- 正式候选分支：`release/commbox-v1.1.2`，当前 HEAD `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`；该提交仅同步最新验收记录，产品代码与 main 合并提交一致。
 - CommBox CI Push Run `47762630444`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
 - CommBox CI PR Run `47762639068`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
 - SQLite v1.6 implementation PR Run `47762639065`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
@@ -21,8 +21,8 @@
 - 五个平台 Actions Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact digest 一致、ZIP CRC 全部通过；Windows 完整包和 GUI 包内部 SHA-256 全部匹配；Linux 二进制架构、版本与 SQLite 驱动元数据已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和签名检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
 - 新增关闭重试、Sidecar 持久化失败保护、Lease 清理重试、v2 摘要篡改拒绝和 v1 兼容警告测试；诊断报告删除未计算的分卷 `checksum_verified` 字段并增加回归断言。提交 `6ed800e` 对应 CommBox / SQLite 自动化工作流全部通过。
 - 诊断包对 Sidecar 摘要采用 64 MiB 内存保护上限；超过时记录警告，不影响恢复端 256 MiB 的显式恢复上限。
-- 正式候选分支 Push Run `47770970956`（CommBox CI）与 `47770970981`（五平台构建 + Race）全部通过；五个 Artifact ZIP 的 SHA-256 与 GitHub digest 一致、CRC 通过，Windows 内部 SHA-256 全匹配，Linux ELF 架构和 SQLite 版本正确，macOS DMG trailer 与原生 Runner 检查通过。
-- 四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
+- 正式候选分支早期 Push Run `47770970956`（CommBox CI）与 `47770970981`（五平台构建 + Race）全部通过。最新候选提交 `d28535b` 的 Push Run `47771764483`（CommBox CI）和 `47771764398`（五平台构建 + Race）也全部通过；五个 Artifact ZIP 的 SHA-256 与 GitHub digest 一致、ZIP CRC 通过，Windows 完整包 7 项和 GUI 包 5 项内部 SHA-256 全匹配，Linux AMD64/ARM64 架构、Go 1.26.0、SQLite v1.60.1 和 revision 元数据正确，macOS DMG trailer 与原生 Runner 检查通过。
+- PR #16 的 CommBox CI Run `47771770931`、SQLite CI Run `47771770891`、PR Windows 预览 Run `47771770916` 全部通过。四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
 - v1.1.2 Tag：未创建；GitHub Release：未发布（已重新查询 GitHub Tag / Release 接口，均不存在）。当前五平台产物是 Actions 预览附件，不是正式 Release。
 - 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；该分支现用于同步 main 并生成发布候选构建。
 - 本次已合并代码，但尚未正式发版：不创建正式 Tag、不发布正式版本。Release 工作流已修复为仅在最终发布门控通过后创建 Tag。
@@ -198,7 +198,7 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 - 当前代码提交 `37f43d4` 的 Windows/Linux 全量测试、Linux Race Detector、五平台构建均已通过。
 - 最新五平台产物已下载核验：外层 ZIP CRC 全部通过，Windows 完整包/GUI 包 SHA-256 全部匹配，Linux 二进制架构与版本号正确，macOS DMG 原生 Runner 挂载和签名检查通过。
 - Windows/macOS GUI 实机验收、真实串口 loopback、50 MiB 阈值小时级多卷压力和人工失败批次恢复演练仍待完成。
-- PR #15 已合并 main；`release/commbox-v1.1.2` 已同步至合并后的 main，五平台候选构建和 Race 已通过。PR #16 为验收文档同步 PR，当前保持 Draft。
+- PR #15 已合并 main；`release/commbox-v1.1.2` 当前 HEAD 为 `d28535b`，五平台候选构建和 Race 已通过。PR #16 为验收文档同步 PR，CI 全部通过，仍保持 Draft，尚无独立 Review submission。
 - CommBox v1.1.2 Tag 尚未创建，GitHub Release 尚未发布。
 - 在代码修复、集中复核、最新提交统一测试及必需的实机验收全部完成前，不创建正式 Tag、不发布正式版本。
 

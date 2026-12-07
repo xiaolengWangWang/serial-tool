@@ -9,7 +9,7 @@
 - PR #15 Squash 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`（2026-12-07 07:11:55 UTC）
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Closed / Merged；64 个开发提交以一个 Squash commit 合入，26 个变更文件
 - main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
-- 正式候选分支：`release/commbox-v1.1.2`，当前候选构建提交 `c939dd63a5cb443b6d1d12e9e1474bb08e3348b2`（以 main 合并提交为第一父提交，仅增加验收记录同步）
+- 正式候选分支：`release/commbox-v1.1.2`，当前候选构建提交 `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`（以 main 合并提交为第一父提交，仅增加验收记录同步）
 - PR #15 合并前未收到独立 Review submission 或 inline review thread；独立代码审查仍列为正式发布前待办
 - 正式 Tag：未创建
 - GitHub Release：未发布
@@ -28,6 +28,11 @@
 | CommBox CI main 合并后（Windows 2025 / Ubuntu 24.04） | 47769883124 | 通过 |
 | CommBox CI release 分支 Push（Windows 2025 / Ubuntu 24.04） | 47770970956 | 通过 |
 | Build and release release 分支 Push（五平台 + Race） | 47770970981 | 通过；Android / Release 按 push 事件安全跳过 |
+| CommBox CI 最新候选分支 Push（Windows 2025 / Ubuntu 24.04） | 47771764483 | 通过 |
+| CommBox CI 文档 PR（Windows 2025 / Ubuntu 24.04） | 47771770931 | 通过 |
+| SQLite v1.6.0 文档 PR（Windows / macOS / Linux Race / Linux Throughput） | 47771770891 | 通过 |
+| Build and release 最新候选分支 Push（五平台 + Race） | 47771764398 | 通过；Android / Release 按 push 事件安全跳过 |
+| Build and release 文档 PR（Windows x64 预览构建） | 47771770916 | 通过；Race / Android / Release 按 PR 事件条件跳过 |
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -52,23 +57,23 @@
 
 ## 五平台 Actions 构建产物
 
-来源：Build and release Push Run `47770970981`，源码提交 `c939dd63a5cb443b6d1d12e9e1474bb08e3348b2`。这是同步 main 后的正式候选分支构建，不是 GitHub Release。五个平台 Artifact ZIP 均已下载；外层 SHA-256 与 GitHub Artifact digest 一致，ZIP CRC 全部通过。
+来源：Build and release Push Run `47771764398`，源码提交 `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`。这是同步 main 后的最新正式候选分支构建，不是 GitHub Release。五个平台 Artifact ZIP 均已下载；外层 SHA-256 与 GitHub Artifact digest 一致，ZIP CRC 全部通过。
 
 | 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
 | --- | ---: | ---: | --- |
-| Windows x64 | 16037614151 | 23524761 | `63ccd3edd0665ac2159ca9909bdcb6cafa50f8026b4b60156aefac957fb23db0` |
-| macOS Intel | 16038875426 | 5957419 | `f128b9074a06367d5175d2d53a38b30578599213e9042ba3b5c402be3c26f2db` |
-| macOS Apple Silicon | 16038079138 | 5501139 | `c57b079f05d5e0de3ac4b362af0cf963192898dcfaccc8f6cf540caa33fc107d` |
-| Linux AMD64 | 16037833178 | 7939275 | `93fe606b86613f034638e75e87ee6cc3749b650c2d7523bb0e57df169d364a8d` |
-| Linux ARM64 | 16037308659 | 7489453 | `585285e42c11e70bf5f4901eb58458d5a9d3783437eab2a65e74aa4049714458` |
+| Windows x64 | 16038671835 | 23524696 | `020410b9787c539c6b456a04777d289b96fcf606ef5df4214058c51b4eb72728` |
+| macOS Intel | 16037963844 | 5958052 | `a4a838bdae8f7a8093f37f641428f3b56785441da1f850ec64ff9406921e49cf` |
+| macOS Apple Silicon | 16039450388 | 5501190 | `57243558df41fbb9c54e3e1a065644e83fabef9b3751fa839a97399c6e79903d` |
+| Linux AMD64 | 16038334675 | 7939325 | `76f9b793aa01ff7ee07a1c10754da30169e7268af5462a5559703130b8a47456` |
+| Linux ARM64 | 16039231192 | 7489277 | `fb21936f317e550b7787b26c53c2752f0aa0759f72c828fd7746c35b12ba0d21` |
 
 产物内容检查：
-- Windows 完整 ZIP 与 GUI ZIP 均通过 CRC；完整包 7 项、GUI 包 5 项 SHA-256 全部匹配。CommBox GUI / CLI 为 PE x64（machine `0x8664`），Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `c939dd6` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 继续使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
-- Linux AMD64 / ARM64 tar.gz 均包含对应架构 ELF 与 `CommBox-Manual.md`；ELF machine 分别为 62（x86-64）和 183（AArch64），Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `c939dd6` 一致且 `vcs.modified=false`。
+- Windows 完整 ZIP 与 GUI ZIP 均通过 CRC；完整包 7 项、GUI 包 5 项 SHA-256 清单均逐文件匹配。CommBox GUI / CLI 为 PE x64（machine `0x8664`），Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d28535b` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 继续使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
+- Linux AMD64 / ARM64 tar.gz 均包含对应架构 ELF 与 `CommBox-Manual.md`；ELF 分别为 x86-64 / AArch64，Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d28535b` 一致且 `vcs.modified=false`。Linux AMD64 实际执行 `-version` 返回 `1.1.2`；ARM64 在当前 x86-64 检查环境仅核对 ELF 架构和构建元数据，未执行 ARM64 二进制。
 - macOS Intel / Apple Silicon DMG 均具有合法 UDIF `koly` trailer；原生 macOS Runner 已执行 DMG 验证、只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和 codesign 校验。
 - macOS 当前使用 ad-hoc 签名，未进行 Apple 公证。
 - 本轮只生成 Actions 预览产物；正式 Release 的统一 `SHA256SUMS.txt` 发布清单尚未生成，不能视为正式发布附件。
-- Run `47770970981` 的 `race` 和五个平台 build 全部成功；Android Job 因 Push 事件未触发，Release Job 按发布门控条件跳过。
+- Run `47771764398` 的 `race` 和五个平台 build 全部成功；Android Job 因 Push 事件未触发，Release Job 按发布门控条件跳过。Run `47771770891` 的 SQLite Windows / macOS / Linux Race / Linux Throughput 全部成功；PR Build Run `47771770916` 的 Windows x64 预览构建成功，Race / Android / Release 按 PR 事件条件跳过。
 
 ## Windows 实机验收
 
@@ -106,4 +111,4 @@
 - [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
 - [ ] 发布负责人确认全部必需验收项
 
-PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档状态同步 PR #16 当前保持 Draft，待其 CI 和审查完成后再决定是否合并。
+PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档状态同步 PR #16 当前保持 Draft；截至本次复核，其 CommBox CI、SQLite CI、PR Windows 预览构建均通过，尚未收到独立 Review submission 或 inline review thread。
