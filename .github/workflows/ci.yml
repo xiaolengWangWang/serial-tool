@@ -33,6 +33,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/windows-version-resources.ps1
+      - name: Verify published release immutability
+        if: runner.os == 'Linux'
+        run: bash scripts/test-publish-immutable.sh
       - name: Static checks
         run: go vet ./...
       - name: Linux race tests

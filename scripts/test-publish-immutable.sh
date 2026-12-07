@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+command -v jq >/dev/null
+command -v sha256sum >/dev/null
 root=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -27,10 +29,11 @@ fi
 exit 99
 MOCK
 chmod +x "$tmp/bin/git" "$tmp/bin/gh"
-if PATH="$tmp/bin:$PATH" bash "$root/publish-verified-release.sh" v1.2.3 "$TEST_SHA" "CommBox v1.2.3" "$tmp/notes" "$tmp/assets"; then
+if PATH="$tmp/bin:$PATH" bash "$root/publish-verified-release.sh" v1.2.3 "$TEST_SHA" "CommBox v1.2.3" "$tmp/notes" "$tmp/assets" >"$tmp/output" 2>&1; then
  echo "published release was accepted" >&2
  exit 1
 fi
+grep -Fq "Release v1.2.3 is already published; refusing to replace its assets" "$tmp/output"
 grep -q '^release view ' "$TEST_GH_LOG"
 if grep -Eq 'release (upload|edit|create)' "$TEST_GH_LOG"; then
  echo "published release was mutated" >&2
