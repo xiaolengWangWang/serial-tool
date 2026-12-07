@@ -44,7 +44,7 @@ func TestReadBoundedRegularFileRejectsSymlink(t *testing.T) {
 }
 
 
-func TestPublishFileNoReplaceFallsBackWhenHardLinksUnsupported(t *testing.T) {
+func TestPublishDiagnosticFileNoReplaceFallsBackWhenHardLinksUnsupported(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "complete.tmp")
 	destination := filepath.Join(dir, "diagnostic.zip")
@@ -53,7 +53,7 @@ func TestPublishFileNoReplaceFallsBackWhenHardLinksUnsupported(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := publishFileNoReplaceWithLink(source, destination, func(string, string) error {
+	err := publishDiagnosticFileNoReplaceWithLink(source, destination, func(string, string) error {
 		return errors.ErrUnsupported
 	})
 	if err != nil {
@@ -68,7 +68,7 @@ func TestPublishFileNoReplaceFallsBackWhenHardLinksUnsupported(t *testing.T) {
 	}
 }
 
-func TestPublishFileNoReplaceFallbackDoesNotOverwrite(t *testing.T) {
+func TestPublishDiagnosticFileNoReplaceFallbackDoesNotOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "complete.tmp")
 	destination := filepath.Join(dir, "existing.zip")
@@ -79,7 +79,7 @@ func TestPublishFileNoReplaceFallbackDoesNotOverwrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := publishFileNoReplaceWithLink(source, destination, func(string, string) error {
+	err := publishDiagnosticFileNoReplaceWithLink(source, destination, func(string, string) error {
 		return errors.ErrUnsupported
 	})
 	if err == nil {
@@ -91,5 +91,25 @@ func TestPublishFileNoReplaceFallbackDoesNotOverwrite(t *testing.T) {
 	}
 	if string(got) != "keep" {
 		t.Fatalf("existing destination changed to %q", got)
+	}
+}
+
+
+func TestPublishManagedFileRequiresAtomicHardLink(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "volume.sqlite3.pending")
+	destination := filepath.Join(dir, "volume.sqlite3")
+	if err := os.WriteFile(source, []byte("complete sqlite volume"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := publishFileNoReplaceWithLink(source, destination, func(string, string) error {
+		return errors.ErrUnsupported
+	})
+	if err == nil {
+		t.Fatal("managed volume publication must fail when atomic hard links are unsupported")
+	}
+	if _, statErr := os.Lstat(destination); !os.IsNotExist(statErr) {
+		t.Fatalf("non-atomic fallback created a final managed volume: %v", statErr)
 	}
 }

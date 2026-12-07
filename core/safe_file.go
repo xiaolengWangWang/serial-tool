@@ -35,20 +35,34 @@ func openRegularFile(path string) (*os.File, error) {
 }
 
 
-// publishFileNoReplace publishes a completed temporary file without replacing
-// an existing destination. It prefers an atomic same-filesystem hard link and
-// falls back to an exclusive-create copy on filesystems that do not support links.
-// The caller remains responsible for removing the temporary name.
+// publishFileNoReplace atomically publishes a completed managed file without
+// replacing an existing destination. Managed SQLite volumes must fail closed
+// when same-filesystem hard links are unavailable: copying into the final
+// .sqlite3 name could leave a truncated published volume after process failure.
 func publishFileNoReplace(tempPath, destinationPath string) error {
 	return publishFileNoReplaceWithLink(tempPath, destinationPath, os.Link)
 }
 
 func publishFileNoReplaceWithLink(tempPath, destinationPath string, link func(string, string) error) error {
+	if err := link(tempPath, destinationPath); err != nil {
+		return fmt.Errorf("原子发布文件失败（硬链接不可用，拒绝非原子复制；目标不得覆盖）：%w", err)
+	}
+	return nil
+}
+
+// publishDiagnosticFileNoReplace is only for completed diagnostic exports.
+// A diagnostic archive may use an exclusive-create copy when hard links are
+// unsupported; this fallback must never be used for managed SQLite volumes.
+func publishDiagnosticFileNoReplace(tempPath, destinationPath string) error {
+	return publishDiagnosticFileNoReplaceWithLink(tempPath, destinationPath, os.Link)
+}
+
+func publishDiagnosticFileNoReplaceWithLink(tempPath, destinationPath string, link func(string, string) error) error {
 	if err := link(tempPath, destinationPath); err == nil {
 		return nil
 	}
 	if err := copyFileNoReplace(tempPath, destinationPath); err != nil {
-		return fmt.Errorf("文件发布失败（硬链接不可用，独占复制回退失败；目标不得覆盖）：%w", err)
+		return fmt.Errorf("诊断文件发布失败（硬链接不可用，独占复制回退失败；目标不得覆盖）：%w", err)
 	}
 	return nil
 }
