@@ -122,3 +122,16 @@
 - [ ] 发布负责人确认全部必需验收项
 
 PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已基于合并后的产品代码同步并完成五平台候选构建；后续仅同步验收文档，不修改产品代码。该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档同步 PR #16 已合并 main（提交 `0951f98`）；后续 PR #17 已更新 main 验收状态（提交 `f9474f5`）。本轮候选分支同步提交 `bf000de` 只更新验收文档，不修改产品代码、SQLite Schema、发布工作流或 Tag。
+
+
+## PR #19：两项 P2 审查问题修复（2026-12-07）
+
+- PR：[#19](https://github.com/xiaolengWangWang/serial-tool/pull/19)，已 Squash 合并 main。
+- 合并提交：`2ac2843206278d9945347d6326fd1a2a5af75c5d`。
+- P2-01 会话生命周期：被动断开按 epoch 记录事件并结束原 Session UID；Windows/macOS 延迟回调验证 epoch，避免误断新会话。
+- P2-02 诊断包导出：硬链接不可用时使用 `O_EXCL` 独占复制回退，不覆盖已有文件，并清理失败的部分文件。
+- 回归测试覆盖：已断开状态结束会话、被动断开、旧回调与新会话隔离、不支持硬链接回退、目标文件不覆盖。
+- PR 检查：CommBox CI Run `47801636321`、Build and release PR Run `47801636360`、SQLite v1.6.0 CI Run `47801639570` 均成功；SQLite Windows、macOS、Linux Race、Go Vet、GUI 桥接、GUI 冒烟和吞吐检查通过。
+- PR #15 原有两条 P2 review thread 已回复并解决。
+- 合并后 main 提交：`2ac2843206278d9945347d6326fd1a2a5af75c5d`。正式候选分支 `release/commbox-v1.1.2` 仍基于旧候选提交 `bf000de9ea4a0d6a04724907a9df4994ac833ac3`，与当前 main 分支存在分叉（候选分支领先 6 个提交、落后 2 个提交）；旧五平台候选产物不能代替本轮修复后的重新构建。下一步须将 main 同步到候选分支并重新完成五平台构建与 Race Detector。
+- 正式 Tag `v1.1.2` 未创建，GitHub Release 未发布。Windows/macOS 实机 GUI、真实串口 loopback、现场小时级存储压力和人工恢复演练仍以本文件后续勾选项为准；CI 成功不替代现场验收。
