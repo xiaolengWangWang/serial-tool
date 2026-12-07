@@ -346,7 +346,7 @@ func publishDiagnosticFile(tempPath, destination string) error {
 	// The temporary file is in the destination directory, so a hard link is
 	// an atomic same-filesystem publication and cannot replace an existing path.
 	// The caller removes the temporary name after publication.
-	return publishFileNoReplace(tempPath, destination)
+	return publishDiagnosticFileNoReplace(tempPath, destination)
 }
 
 func (s *EngineStore) diagnosticVolumeList(ctx context.Context) (diagnosticStoreSnapshot, unifiedVolumeFile, []string, error) {

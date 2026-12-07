@@ -23,6 +23,13 @@ import (
 
 var modes = []string{"串口", "TCP", "UDP", "串口服务器", "HTTP 客户端"}
 
+// A successful Connect may already be in automatic TCP reconnect when the UI
+// callback is dispatched. The session is still active and must remain
+// disconnectable; updateStatus will display "重连中" until the socket returns.
+func connectionUIKeepsSessionActive(state core.ConnState) bool {
+	return state == core.StateConnected || state == core.StateReconnecting
+}
+
 type application struct {
 	appHeader                            *walk.Composite
 	reconnectToggle                      *walk.PushButton
@@ -466,7 +473,7 @@ func (a *application) toggleConnection() {
 					return
 				}
 			}
-			if a.engine.Stats().State != core.StateConnected {
+			if !connectionUIKeepsSessionActive(a.engine.Stats().State) {
 				if a.engine.Stats().State == core.StateDisconnected {
 					a.engine.Disconnect()
 				}
