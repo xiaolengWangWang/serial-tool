@@ -2,26 +2,25 @@
 
 > 本文包含此前 SQLite v1.6.0 实施阶段的历史性能与 CI 快照。历史快照不代表当前 CommBox v1.1.2 审核修复分支已经重新验收通过；当前状态以本节为准。
 
-## 当前发布状态（2026-12-06）
+## 当前发布状态（2026-12-07）
 
 - 仓库：`xiaolengWangWang/serial-tool`
 - CommBox 目标版本：`v1.1.2`
 - VirtualCOM 独立版本：`v0.2.3`（本次不升级）
 - SQLite：`v1.6.0 / Schema v2`
-- main 基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
-- 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`（比 main 超前 32 个提交，落后 0 个）
-- 当前代码提交：`70b9171d8ad25ca7ae96804d97d70aa8a04e4bad`
-- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限、Sidecar v2 嵌入式 SHA-256（旧 v1 显式恢复会警告未校验）、session_uid 配置一致性、恢复 payload 对账、诊断路径脱敏、有界文件读取、归档完整性与外部键检查、归档/恢复防覆盖、设置文件符号链接防护及原子写入。
-- 最新提交自动触发的 CommBox CI：Run `47669351847`，Ubuntu 24.04 与 Windows 2025 测试均通过。
-- 最新提交 Build and release：Run `47669352102` 已取消（未产出本提交的五平台 Artifact）；此前五平台 Artifact 属于旧提交，不能作为当前提交的构建凭证。
-- 最新五平台产物来自 Run `47666215451`：Windows x64 Artifact `15994577851`、Linux ARM64 `15994652300`、macOS Intel `15993848816`、macOS Apple Silicon `15995230337`、Linux AMD64 `15995060671`。
-- 五个外层 Artifact ZIP 均通过 CRC 检查；Windows 完整 ZIP 与 GUI ZIP 内部 SHA-256 清单逐项匹配；Linux AMD64/ARM64 tar.gz 可读取，二进制分别为静态链接 x86-64 / AArch64，AMD64 `-version` 返回 `1.1.2`。
-- macOS Intel / Apple Silicon DMG 由原生 Runner 完成只读挂载、App 主程序、Applications 链接、Info.plist 版本及代码签名检查。以上是 Actions 构建附件，不是 GitHub Release。
+- 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main。
+- 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Draft，目标分支 main，尚未合并。
+- 当前代码验收基线：`69ea4289944d385db24e51924606a1565912d7c4`；审核分支相对 main 领先 52 个提交、落后 0 个提交。
+- CommBox CI Push Run `47720278092`：Windows 2025、Ubuntu 24.04 均通过；Windows GUI/native layout 测试、静态检查及 Linux race tests 均通过。
+- CommBox CI PR Run `47720286533`：Windows 2025、Ubuntu 24.04 均通过。
+- SQLite v1.6 implementation CI PR Run `47720286616`：macOS、Windows、Linux throughput、Linux race 均通过。
+- Build and release PR Run `47720286530`：仅 Windows AMD64 构建通过，Artifact `release-windows-amd64`（ID `16017087408`）；race、macOS、Linux 及 release job 均未在该 PR 运行中执行。
+- Build and release Push Run `47720278061`：已取消，没有生成当前基线的五平台构建产物。
+- 因此，当前代码基线尚未完成五平台构建与 Build workflow 专项 Race Detector；本次文档提交会触发 release 分支 push 工作流，以运行 Windows AMD64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64 构建及 race job。
 - v1.1.2 Tag：未创建；GitHub Release：未发布。
 - 尚需人工验收：Windows/macOS GUI 启动与数据库管理操作、真实串口 loopback、50 MiB 阈值小时级多卷压力、失败批次人工恢复演练，以及参考硬件性能复测。
-- 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 合并后从已验收 main 创建正式发布分支。
-- 当前尚无审核修复 PR；代码复核仍在进行。完成集中复核后创建 Draft PR，再执行最终统一测试与发布验收。
+- 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 审查、合并及验收通过后从已验收 main 创建正式发布分支。
+- 本阶段只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。
 
 ## 历史实施与性能快照
 
