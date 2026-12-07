@@ -82,11 +82,10 @@ func verifyFailedBatchSidecarChecksum(data []byte, expected string) error {
 	if string(data[valueStart:valueStart+sha256.Size*2]) != expected {
 		return errors.New("失败批次 sidecar 内嵌 SHA-256 与 JSON 字段不一致")
 	}
-	base := make([]byte, index+1)
-	copy(base, data[:index])
-	base[index] = '}'
-	digest := sha256.Sum256(base)
-	if hex.EncodeToString(digest[:]) != expected {
+	hash := sha256.New()
+	_, _ = hash.Write(data[:index])
+	_, _ = hash.Write([]byte("}"))
+	if hex.EncodeToString(hash.Sum(nil)) != expected {
 		return errors.New("失败批次 sidecar SHA-256 校验失败")
 	}
 	return nil
@@ -161,12 +160,6 @@ func normalizeFailedBatchRecoveryEvent(event UnifiedEvent) UnifiedEvent {
 	}
 	if event.Payload == nil {
 		event.Payload = []byte{}
-	} else {
-		event.Payload = append([]byte(nil), event.Payload...)
-	}
-	if event.RTTUS != nil {
-		value := *event.RTTUS
-		event.RTTUS = &value
 	}
 	return event
 }

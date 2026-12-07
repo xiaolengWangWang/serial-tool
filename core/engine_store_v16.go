@@ -665,6 +665,9 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 		return "", err
 	}
 	if len(events) == 0 { return "", nil }
+	if len(events) > maxFailedBatchRecoveryEvents {
+		return "", fmt.Errorf("失败批次事件数量超过上限：%d（上限 %d）", len(events), maxFailedBatchRecoveryEvents)
+	}
 	if limit <= 0 { return "", fmt.Errorf("失败批次 sidecar 大小上限无效：%d", limit) }
 	meta, err := db.VolumeMetadata(ctx)
 	if err != nil { return "", err }

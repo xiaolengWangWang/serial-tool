@@ -25,8 +25,8 @@ func isSHA256Hex(value string) bool {
 	if len(value) != sha256.Size*2 {
 		return false
 	}
-	_, err := hex.DecodeString(value)
-	return err == nil
+	decoded, err := hex.DecodeString(value)
+	return err == nil && hex.EncodeToString(decoded) == value
 }
 
 type ArchiveManifest struct {
