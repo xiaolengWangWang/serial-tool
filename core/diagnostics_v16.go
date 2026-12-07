@@ -53,6 +53,7 @@ type DiagnosticVolumeReport struct {
 	ForeignKeyViolations int `json:"foreign_key_violations"`
 	ForeignKeySamples []string `json:"foreign_key_samples,omitempty"`
 	Error string `json:"error,omitempty"`
+	ChecksumVerified bool `json:"checksum_verified"`
 }
 
 type FailedBatchDiagnostic struct {
@@ -266,16 +267,28 @@ func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBat
 			warnings = append(warnings, item.Filename+": sidecar 格式无效")
 			continue
 		}
-		if sidecar.FormatVersion != 2 {
+		switch sidecar.FormatVersion {
+		case 1:
+			if sidecar.SHA256 != "" {
+				item.Error = "旧版 Sidecar 的 SHA-256 字段无效"
+				out = append(out, item)
+				warnings = append(warnings, item.Filename+": 旧版 Sidecar 字段无效")
+				continue
+			}
+			item.ChecksumVerified = false
+			warnings = append(warnings, item.Filename+": 旧版 Sidecar 没有嵌入式 SHA-256")
+		case 2:
+			if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+				item.Error = err.Error()
+				out = append(out, item)
+				warnings = append(warnings, item.Filename+": SHA-256 校验失败")
+				continue
+			}
+			item.ChecksumVerified = true
+		default:
 			item.Error = fmt.Sprintf("不支持的 sidecar 版本：%d", sidecar.FormatVersion)
 			out = append(out, item)
 			warnings = append(warnings, item.Filename+": sidecar 版本无效")
-			continue
-		}
-		if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
-			item.Error = err.Error()
-			out = append(out, item)
-			warnings = append(warnings, item.Filename+": SHA-256 校验失败")
 			continue
 		}
 		item.StoreUID, item.VolumeID, item.CreatedAt = sidecar.StoreUID, sidecar.VolumeID, sidecar.CreatedAt

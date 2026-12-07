@@ -30,6 +30,8 @@ type FailedBatchRecoveryResult struct {
 	AlreadyPresentEvents int    `json:"already_present_events"`
 	RecoveredEvents      int    `json:"recovered_events"`
 	TargetVolumeID       string `json:"target_volume_id"`
+	ChecksumVerified     bool     `json:"checksum_verified"`
+	Warnings             []string `json:"warnings,omitempty"`
 }
 
 func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
@@ -112,11 +114,19 @@ func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatc
 	if err := ctx.Err(); err != nil {
 		return sidecar, err
 	}
-	if sidecar.FormatVersion != 2 {
+	switch sidecar.FormatVersion {
+	case 1:
+		if sidecar.SHA256 != "" {
+			return sidecar, errors.New("旧版失败批次 sidecar 不应包含 SHA-256 字段")
+		}
+		sidecar.ChecksumVerified = false
+	case 2:
+		if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+			return sidecar, err
+		}
+		sidecar.ChecksumVerified = true
+	default:
 		return sidecar, fmt.Errorf("不支持的失败批次 sidecar 版本：%d", sidecar.FormatVersion)
-	}
-	if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
-		return sidecar, err
 	}
 	if strings.TrimSpace(sidecar.StoreUID) == "" || strings.TrimSpace(sidecar.VolumeID) == "" || sidecar.CreatedAt <= 0 {
 		return sidecar, errors.New("失败批次 sidecar 缺少存储身份或创建时间")
@@ -350,6 +360,10 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	sidecar, err := readFailedBatchSidecarContext(ctx, path)
 	if err != nil {
 		return result, err
+	}
+	result.ChecksumVerified = sidecar.ChecksumVerified
+	if !sidecar.ChecksumVerified {
+		result.Warnings = append(result.Warnings, "该 Sidecar 为旧版 v1 格式，没有可持久验证的 SHA-256；已通过 JSON 结构和事件对账校验")
 	}
 	if sidecar.StoreUID != storeUID {
 		return result, errors.New("失败批次 sidecar 属于其他 SQLite Store，拒绝恢复")
