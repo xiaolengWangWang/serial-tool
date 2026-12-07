@@ -8,7 +8,9 @@
 - 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
 - PR #15 Squash 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`（2026-12-07 07:11:55 UTC）
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Closed / Merged；64 个开发提交以一个 Squash commit 合入，26 个变更文件
-- main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
+- 产品代码 PR #15 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
+- 文档 PR #16 合并提交：`0951f98813cce48edff1f5a8f0e73f4f0524c240`（2026-12-07 08:11:19 UTC，3 个 Markdown 文件）
+- PR #17 文档更新基线 main HEAD：`0951f98813cce48edff1f5a8f0e73f4f0524c240`
 - 正式候选分支：`release/commbox-v1.1.2`，当前候选构建提交 `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`（以 main 合并提交为第一父提交，仅增加验收记录同步）
 - PR #15 合并前未收到独立 Review submission 或 inline review thread；独立代码审查仍列为正式发布前待办
 - 正式 Tag：未创建
@@ -33,6 +35,10 @@
 | SQLite v1.6.0 文档 PR（Windows / macOS / Linux Race / Linux Throughput） | 47771770891 | 通过 |
 | Build and release 最新候选分支 Push（五平台 + Race） | 47771764398 | 通过；Android / Release 按 push 事件安全跳过 |
 | Build and release 文档 PR（Windows x64 预览构建） | 47771770916 | 通过；Race / Android / Release 按 PR 事件条件跳过 |
+| PR #16 最新提交 CommBox CI（Windows / Ubuntu） | 47776752532 | 通过 |
+| PR #16 最新提交 SQLite CI（Windows / macOS / Linux Race / Throughput） | 47776752422 | 通过 |
+| PR #16 最新提交 Build and release（Windows 预览） | 47776752411 | 通过；Race / Android / Release 按 PR 事件条件跳过 |
+| PR #16 合并后 main CI（Windows / Ubuntu） | 47778072553 | 通过
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -53,7 +59,7 @@
 
 第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已在 `6ed800e` 删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。`6ed800e` 对应 CommBox CI、SQLite CI、五平台构建及 Race 全部通过。
 
-合并后复核：PR #15 已关闭并合并；`main` 当前为 `5425709bc4a5667bdbce6bd34e82316af1479a4c`。合并后 CommBox CI Run `47769883124` 的 Windows 2025、Ubuntu 24.04、Linux Race 全部成功。`v1.1.2` Tag 和 GitHub Release 仍不存在。PR 合并前没有独立 Review submission / inline review thread；独立代码审查仍需在正式发布前补齐。
+合并后复核：产品代码 PR #15 已合并，文档同步 PR #16 也已于 2026-12-07 08:11:19 UTC 合并；`main` 当前为 `0951f98813cce48edff1f5a8f0e73f4f0524c240`。PR #16 最新提交的 CommBox CI、SQLite 全平台 CI 和 Windows 预览构建均通过；合并后 main CI Run `47778072553` 的 Windows / Ubuntu 也全部通过。`v1.1.2` Tag 和 GitHub Release 仍不存在。PR #15 合并前没有独立 Review submission / inline review thread；正式独立代码审查仍需在发布前补齐。
 
 ## 五平台 Actions 构建产物
 
@@ -111,4 +117,4 @@
 - [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
 - [ ] 发布负责人确认全部必需验收项
 
-PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档状态同步 PR #16 当前保持 Draft；截至本次复核，其 CommBox CI、SQLite CI、PR Windows 预览构建均通过，尚未收到独立 Review submission 或 inline review thread。
+PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已基于合并后的产品代码同步并完成五平台候选构建；后续仅同步验收文档，不修改产品代码。该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档同步 PR #16 已合并 main（提交 `0951f98`）；合并只包含验收记录，不修改产品代码、SQLite Schema、发布工作流或 Tag。
