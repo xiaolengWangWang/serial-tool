@@ -18,6 +18,7 @@
 - Build and release PR Run `47759251285`：Windows AMD64 构建通过；PR 事件下 Race、Android、Release Job 按条件跳过。Race 已由 Push Run 和 SQLite CI 单独验收。
 - 五个平台 Actions Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact digest 一致、ZIP CRC 全部通过；Windows 完整包和 GUI 包内部 SHA-256 全部匹配；Linux 二进制架构、版本与 SQLite 驱动元数据已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和签名检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
 - 新增关闭重试、Sidecar 持久化失败保护、Lease 清理重试、v2 摘要篡改拒绝和 v1 兼容警告测试，当前提交对应的 CommBox / SQLite 自动化工作流全部通过。
+- 诊断包对 Sidecar 摘要采用 64 MiB 内存保护上限；超过时记录警告，不影响恢复端 256 MiB 的显式恢复上限。
 - 四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
 - v1.1.2 Tag：未创建；GitHub Release：未发布（已重新查询 GitHub Tag / Release 接口，均不存在）。当前五平台产物是 Actions 预览附件，不是正式 Release。
 - 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；当前审核分支为 `release/commbox-v1.1.2-audit-fixes`。

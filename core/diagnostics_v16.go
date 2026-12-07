@@ -53,7 +53,6 @@ type DiagnosticVolumeReport struct {
 	ForeignKeyViolations int `json:"foreign_key_violations"`
 	ForeignKeySamples []string `json:"foreign_key_samples,omitempty"`
 	Error string `json:"error,omitempty"`
-	ChecksumVerified bool `json:"checksum_verified"`
 }
 
 type FailedBatchDiagnostic struct {

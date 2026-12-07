@@ -5,11 +5,11 @@
 - SQLite：v1.6.0 / Schema v2
 - 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
 - 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
-- 当前 PR HEAD：`d0e62a10d20fa7176d085f4730588377584e69de`
+- 最新已验收产品/工作流提交：`d0e62a10d20fa7176d085f4730588377584e69de`
 - 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
 - main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；后续 `107ca52` 更新验收文档，`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机，没有修改应用程序代码或 SQLite Schema。当前 PR 共 59 个提交、26 个变更文件。
+- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；后续 `107ca52` 更新验收文档，`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机，没有修改应用程序代码或 SQLite Schema。PR #15 共 26 个变更文件；后续提交以验收文档更新为主。
 - 独立 PR Review：尚无 Review submission 或 inline review thread
 - 正式 Tag：未创建
 - GitHub Release：未发布
@@ -41,6 +41,8 @@
 ## 发布门控审查
 
 第一轮 26 文件 Diff 审查发现 P1：Windows Build 阶段曾在最终发布门控之前创建正式 Tag。已在提交 `d0e62a10` 修复：Build 阶段仅生成候选安装包；正式 Tag 由最终 Release Job 在 Build、Race、对应 Android Job 和 `hardware_acceptance_confirmed=true` 全部满足后创建。新提交的五平台构建和 Race 已通过。
+
+第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。
 
 已重新检查 GitHub：`main` 仍为 `c963803c68f67efc467637ed58e6bee789566b15`；`v1.1.2` Tag 和对应 GitHub Release 均不存在。PR #15 仍为 Open / Draft。GitHub Review submission 和 inline review thread 目前均为空；正式独立 Review 仍待完成。
 

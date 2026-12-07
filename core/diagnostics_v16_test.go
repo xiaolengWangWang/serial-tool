@@ -61,6 +61,9 @@ func TestExportDiagnosticBundleIsMetadataOnly(t *testing.T) {
 		t.Fatalf("diagnostic manifest = %+v", report)
 	}
 	if report.RawPayloadsIncluded { t.Fatal("diagnostic package must not include raw payloads") }
+	if strings.Contains(manifestText, `"checksum_verified"`) {
+		t.Fatal("volume diagnostics must not report an SHA-256 checksum that is not calculated")
+	}
 	if len(report.Volumes) != 1 || !report.Volumes[0].IntegrityOK || report.Volumes[0].ForeignKeyViolations != 0 {
 		t.Fatalf("volume integrity report = %+v", report.Volumes)
 	}
