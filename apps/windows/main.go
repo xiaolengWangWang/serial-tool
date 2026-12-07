@@ -124,6 +124,7 @@ type application struct {
 	lastFooterIcon                   string
 	lastDetails, lastStatusText      string
 	connecting, sending              bool
+	closedWhileConnectingEpoch       uint64
 	closed                           atomic.Bool
 
 	// 应答提示：手动发送后 replyWait 内没收到数据，就在发送状态行提示排查方向。
@@ -444,10 +445,37 @@ func (a *application) toggleConnection() {
 			a.connecting = false
 			a.connectButton.SetEnabled(true)
 			if err != nil {
+				a.closedWhileConnectingEpoch = 0
 				a.updateMode()
 				a.mode.SetEnabled(true)
 				a.setConnStatus(colorRed, "连接失败")
 				a.showError(err)
+				return
+			}
+			if closedEpoch := a.closedWhileConnectingEpoch; closedEpoch != 0 {
+				a.closedWhileConnectingEpoch = 0
+				if a.engine.IsCurrentDisconnectedEpoch(closedEpoch) {
+					a.engine.Disconnect()
+					a.connected = false
+					a.mode.SetEnabled(true)
+					a.serialGroup.SetEnabled(true)
+					a.networkGroup.SetEnabled(true)
+					a.setConnStatus(colorGray, "未连接")
+					a.updateMode()
+					a.appendLog("连接已断开")
+					return
+				}
+			}
+			if a.engine.Stats().State != core.StateConnected {
+				if a.engine.Stats().State == core.StateDisconnected {
+					a.engine.Disconnect()
+				}
+				a.connected = false
+				a.mode.SetEnabled(true)
+				a.serialGroup.SetEnabled(true)
+				a.networkGroup.SetEnabled(true)
+				a.setConnStatus(colorGray, "未连接")
+				a.updateMode()
 				return
 			}
 			a.connected = true
@@ -783,12 +811,16 @@ func (a *application) savePacketData() {
 	}
 }
 
-func (a *application) onClosed() {
+func (a *application) onClosed(epoch uint64) {
 	if a.mw == nil || a.closed.Load() {
 		return
 	}
 	a.mw.Synchronize(func() {
-		if a.closed.Load() {
+		if a.closed.Load() || a.engine == nil || !a.engine.IsCurrentDisconnectedEpoch(epoch) {
+			return
+		}
+		if a.connecting {
+			a.closedWhileConnectingEpoch = epoch
 			return
 		}
 		if !a.connected {

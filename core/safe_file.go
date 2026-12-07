@@ -35,13 +35,60 @@ func openRegularFile(path string) (*os.File, error) {
 }
 
 
-// publishFileNoReplace atomically publishes a completed temporary file without
-// replacing an existing destination. The caller remains responsible for
-// removing the temporary name; both paths must be on the same filesystem.
+// publishFileNoReplace publishes a completed temporary file without replacing
+// an existing destination. It prefers an atomic same-filesystem hard link and
+// falls back to an exclusive-create copy on filesystems that do not support links.
+// The caller remains responsible for removing the temporary name.
 func publishFileNoReplace(tempPath, destinationPath string) error {
-	if err := os.Link(tempPath, destinationPath); err != nil {
-		return fmt.Errorf("原子发布文件失败（目标不得覆盖）：%w", err)
+	return publishFileNoReplaceWithLink(tempPath, destinationPath, os.Link)
+}
+
+func publishFileNoReplaceWithLink(tempPath, destinationPath string, link func(string, string) error) error {
+	if err := link(tempPath, destinationPath); err == nil {
+		return nil
 	}
+	if err := copyFileNoReplace(tempPath, destinationPath); err != nil {
+		return fmt.Errorf("文件发布失败（硬链接不可用，独占复制回退失败；目标不得覆盖）：%w", err)
+	}
+	return nil
+}
+
+// copyFileNoReplace copies a regular source file to a destination created with
+// O_EXCL. A failed or incomplete copy is removed; an existing destination is
+// never truncated or replaced.
+func copyFileNoReplace(sourcePath, destinationPath string) error {
+	source, err := openRegularFile(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+
+	info, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	destination, err := os.OpenFile(destinationPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	removeIncomplete := true
+	defer func() {
+		_ = destination.Close()
+		if removeIncomplete {
+			_ = os.Remove(destinationPath)
+		}
+	}()
+
+	if _, err := io.Copy(destination, source); err != nil {
+		return err
+	}
+	if err := destination.Sync(); err != nil {
+		return err
+	}
+	if err := destination.Close(); err != nil {
+		return err
+	}
+	removeIncomplete = false
 	return nil
 }
 

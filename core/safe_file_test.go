@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,5 +40,56 @@ func TestReadBoundedRegularFileRejectsSymlink(t *testing.T) {
 	}
 	if _, err := readBoundedRegularFile(link, 1024); err == nil {
 		t.Fatal("accepted a symlink")
+	}
+}
+
+
+func TestPublishFileNoReplaceFallsBackWhenHardLinksUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "complete.tmp")
+	destination := filepath.Join(dir, "diagnostic.zip")
+	want := []byte("complete diagnostic archive")
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := publishFileNoReplaceWithLink(source, destination, func(string, string) error {
+		return errors.ErrUnsupported
+	})
+	if err != nil {
+		t.Fatalf("expected exclusive-create copy fallback when hard links are unsupported: %v", err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("published bytes = %q, want %q", got, want)
+	}
+}
+
+func TestPublishFileNoReplaceFallbackDoesNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "complete.tmp")
+	destination := filepath.Join(dir, "existing.zip")
+	if err := os.WriteFile(source, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destination, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := publishFileNoReplaceWithLink(source, destination, func(string, string) error {
+		return errors.ErrUnsupported
+	})
+	if err == nil {
+		t.Fatal("fallback overwrote an existing destination")
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "keep" {
+		t.Fatalf("existing destination changed to %q", got)
 	}
 }
