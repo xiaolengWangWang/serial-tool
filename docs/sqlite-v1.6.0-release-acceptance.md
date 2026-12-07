@@ -12,7 +12,7 @@
 - 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main
 - 当前审核修复分支：`release/commbox-v1.1.2-audit-fixes`（比 main 超前 32 个提交，落后 0 个）
 - 当前代码提交：`70b9171d8ad25ca7ae96804d97d70aa8a04e4bad`
-- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限与 SHA-256 校验、诊断路径脱敏、有界文件读取、归档清单限额、归档/恢复防覆盖、设置文件符号链接防护及原子写入。
+- 已完成代码修复：contextMutex 非阻塞 TryLock、手动断开事件会话关联、EngineStore 关闭超时可重试、失败批次 256 MiB 上限、Sidecar v2 嵌入式 SHA-256（旧 v1 显式恢复会警告未校验）、session_uid 配置一致性、恢复 payload 对账、诊断路径脱敏、有界文件读取、归档完整性与外部键检查、归档/恢复防覆盖、设置文件符号链接防护及原子写入。
 - 最新提交自动触发的 CommBox CI：Run `47669351847`，Ubuntu 24.04 与 Windows 2025 测试均通过。
 - 最新提交 Build and release：Run `47669352102` 已取消（未产出本提交的五平台 Artifact）；此前五平台 Artifact 属于旧提交，不能作为当前提交的构建凭证。
 - 最新五平台产物来自 Run `47666215451`：Windows x64 Artifact `15994577851`、Linux ARM64 `15994652300`、macOS Intel `15993848816`、macOS Apple Silicon `15995230337`、Linux AMD64 `15995060671`。
@@ -54,6 +54,8 @@
 ### 失败批次恢复
 
 `EngineStore.RecoverFailedBatchSidecar` 已实现：
+- 新写入 Sidecar 使用 format_version=2，SHA-256 嵌入 JSON 并覆盖除校验字段外的规范 JSON 主体；修改内容会被恢复端和诊断导出检测。
+- 旧 format_version=1 Sidecar 仍允许显式恢复，但恢复结果明确返回 `checksum_verified=false` 和未校验警告。
 
 - 校验 sidecar 路径、Store UID、来源 Volume ID 和完整分卷链。
 - 暂停新事件进入 Recorder，等待已接受事件排空。
