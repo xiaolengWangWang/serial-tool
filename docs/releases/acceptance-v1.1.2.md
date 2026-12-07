@@ -3,11 +3,13 @@
 - 目标版本：CommBox v1.1.2
 - VirtualCOM：保持独立版本 v0.2.3
 - SQLite：v1.6.0 / Schema v2
-- 代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
+- 当前 PR HEAD：`d0e62a10d20fa7176d085f4730588377584e69de`
 - 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
 - main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；其后仅追加验收文档提交，产品代码未变化。
+- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；后续 `107ca52` 更新验收文档，`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机，没有修改应用程序代码或 SQLite Schema。当前 PR 共 59 个提交、26 个变更文件。
 - 独立 PR Review：尚无 Review submission 或 inline review thread
 - 正式 Tag：未创建
 - GitHub Release：未发布
@@ -18,11 +20,11 @@
 
 | 工作流 | Run ID | 结果 |
 | --- | ---: | --- |
-| CommBox CI Push（Windows 2025 / Ubuntu 24.04） | 47752973355 | 通过 |
-| CommBox CI PR（Windows 2025 / Ubuntu 24.04） | 47752980133 | 通过 |
-| SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47752980138 | 通过 |
-| Build and release Push（五平台 + Race Detector） | 47752973540 | 通过 |
-| Build and release PR（Windows AMD64 构建） | 47752980316 | 通过 |
+| CommBox CI Push（Windows 2025 / Ubuntu 24.04） | 47759244980 | 通过 |
+| CommBox CI PR（Windows 2025 / Ubuntu 24.04） | 47759251468 | 通过 |
+| SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47759251256 | 通过 |
+| Build and release Push（五平台 + Race Detector） | 47759244947 | 通过 |
+| Build and release PR（Windows AMD64 构建） | 47759251285 | 通过（PR 事件下 Race 按条件跳过） |
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -36,23 +38,28 @@
 
 **仍未完成的自动化项：** 四种正式发布 scope（`windows`、`windows-android`、`desktop`、`all`）尚未分别通过 workflow_dispatch 实际演练。目前只完成工作流条件和 Job 依赖的代码复核，不将静态检查等同于四种 scope 的运行验收。
 
+## 发布门控审查
+
+第一轮 26 文件 Diff 审查发现 P1：Windows Build 阶段曾在最终发布门控之前创建正式 Tag。已在提交 `d0e62a10` 修复：Build 阶段仅生成候选安装包；正式 Tag 由最终 Release Job 在 Build、Race、对应 Android Job 和 `hardware_acceptance_confirmed=true` 全部满足后创建。新提交的五平台构建和 Race 已通过。
+
+已重新检查 GitHub：`main` 仍为 `c963803c68f67efc467637ed58e6bee789566b15`；`v1.1.2` Tag 和对应 GitHub Release 均不存在。PR #15 仍为 Open / Draft。GitHub Review submission 和 inline review thread 目前均为空；正式独立 Review 仍待完成。
+
 ## 五平台 Actions 构建产物
 
-来源：Build and release Push Run `47752973540`，代码提交 `003046d`。以下为下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
+来源：Build and release Push Run `47759244947`，源码提交 `d0e62a10`。以下为本轮重新下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
 
 | 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
 | --- | ---: | ---: | --- |
-| Windows x64 | 16031580096 | 23525408 | `ce0d0249d133626080a343402568e7d7299975f7928f724709145a5bc05eadc6` |
-| macOS Intel | 16029864724 | 5957641 | `b934927581577250df3f75f08da3e3d8d4d1d173ac92400c550ea9097b761b60` |
-| macOS Apple Silicon | 16030577967 | 5500718 | `767422d5ffd46bb6d58bc54c7d57586197fb6072544464ce0b08e178df8d4c23` |
-| Linux AMD64 | 16030577841 | 7939196 | `329018c362773548ed9118f108da880b47bfb7d0ec965b78feb85820d6aa60d2` |
-| Linux ARM64 | 16031515480 | 7489363 | `2bfc98527fbe082a33a51cab2c09db48183e0b3cbf9146496746613b30db435d` |
+| Windows x64 | 16032513827 | 23525167 | `8f405163c4a5032e8e2b7546f880df74fdd8fd7a5a7c67bc63de07b2ba8c790e` |
+| macOS Intel | 16032744576 | 5957651 | `1cbd8dfe81816bc33ea1253ca4c38c539586e13f598b2dd6ef51f298b34052f5` |
+| macOS Apple Silicon | 16033606606 | 5500705 | `15ce8d5183b18081baf2fc1368470998a99014b9131da1c4ba8e59e6701f2c42` |
+| Linux AMD64 | 16033352310 | 7939197 | `955f969ee688d1dca42a3cf703a7c102fa4f8ec24eef3aa0fb8942c313622d40` |
+| Linux ARM64 | 16032753421 | 7489389 | `e941ee05e864edd461757858ef1aa64ceb8f2ee39692c7aa337a2eee5f51d756` |
 
 产物内容检查：
-- Windows 完整 ZIP：7 项内部 SHA-256 全部匹配，包含 CommBox、CommBox-CLI、VirtualCOM-GUI、VirtualCOM 和使用文档。
-- Windows GUI ZIP：5 项内部 SHA-256 全部匹配，包含 CommBox 主程序和对应文档。
-- Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 二进制和 `CommBox-Manual.md`。
-- Linux AMD64 实际执行 `-version` 返回 `1.1.2`；AMD64 / ARM64 二进制均为 Go 1.26.0，构建元数据包含 SQLite 驱动 `modernc.org/sqlite v1.60.1`。
+- Windows 完整 ZIP：7 项内部 SHA-256 全部匹配；GUI ZIP：5 项清单 SHA-256 全部匹配；两包 CRC 均通过。
+- Windows CommBox GUI / CLI 二进制为 Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`、`GOARCH=amd64`，VCS revision 与 `d0e62a10` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
+- Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 二进制和 `CommBox-Manual.md`；架构分别为 x86-64 / AArch64，Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d0e62a10` 一致且工作区干净。Linux AMD64 实际执行 `-version` 返回 `1.1.2`。
 - macOS Intel / Apple Silicon DMG 均具有合法 UDIF `koly` trailer；原生 macOS Runner 已执行 DMG 验证、只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和 codesign 校验。
 - macOS 当前使用 ad-hoc 签名，未进行 Apple 公证。
 - 本轮只生成 Actions 预览产物；正式 Release 的统一 `SHA256SUMS.txt` 发布清单尚未生成，不能视为正式发布附件。
