@@ -3,15 +3,14 @@
 - 目标版本：CommBox v1.1.2
 - VirtualCOM：保持独立版本 v0.2.3
 - SQLite：v1.6.0 / Schema v2
-- 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 产品代码初始验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
 - 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
 - 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
-- 最新已验收产品代码提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
-- 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
-- PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
-- main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机；`6ed800e` 删除未实际计算的分卷 `checksum_verified` 字段并增加回归测试，不修改 SQLite Schema 或分卷格式。其余后续提交更新验收记录。PR #15 共 26 个变更文件。
-- 独立 PR Review：尚无 Review submission 或 inline review thread
+- PR #15 Squash 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`（2026-12-07 07:11:55 UTC）
+- PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Closed / Merged；64 个开发提交以一个 Squash commit 合入，26 个变更文件
+- main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
+- 正式候选分支：`release/commbox-v1.1.2`（从 main 同步，专用于候选构建；不代表 Tag/Release 授权）
+- PR #15 合并前未收到独立 Review submission 或 inline review thread；独立代码审查仍列为正式发布前待办
 - 正式 Tag：未创建
 - GitHub Release：未发布
 
@@ -26,6 +25,7 @@
 | SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47762639065 | 通过 |
 | Build and release Push（五平台 + Race Detector） | 47762630461 | 通过 |
 | Build and release PR（Windows AMD64 构建） | 47762639062 | 通过（PR 事件下 Race 按条件跳过） |
+| CommBox CI main 合并后（Windows 2025 / Ubuntu 24.04） | 47769883124 | 通过 |
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -46,11 +46,11 @@
 
 第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已在 `6ed800e` 删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。`6ed800e` 对应 CommBox CI、SQLite CI、五平台构建及 Race 全部通过。
 
-已重新检查 GitHub：`main` 仍为 `c963803c68f67efc467637ed58e6bee789566b15`；`v1.1.2` Tag 和对应 GitHub Release 均不存在。PR #15 仍为 Open / Draft。GitHub Review submission 和 inline review thread 目前均为空；正式独立 Review 仍待完成。
+合并后复核：PR #15 已关闭并合并；`main` 当前为 `5425709bc4a5667bdbce6bd34e82316af1479a4c`。合并后 CommBox CI Run `47769883124` 的 Windows 2025、Ubuntu 24.04、Linux Race 全部成功。`v1.1.2` Tag 和 GitHub Release 仍不存在。PR 合并前没有独立 Review submission / inline review thread；独立代码审查仍需在正式发布前补齐。
 
 ## 五平台 Actions 构建产物
 
-来源：Build and release Push Run `47762630461`，源码提交 `6ed800e`。以下为本轮重新下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
+来源：Build and release Push Run `47762630461`，源码提交 `6ed800e`（合并前的预览构建，非正式 Release）。以下为该轮下载核验的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 一致，且全部通过 ZIP CRC 检查。正式候选分支同步 main 后会重新执行五平台构建，新的 Artifact 结果应作为发布候选证据。
 
 | 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
 | --- | ---: | ---: | --- |
@@ -104,4 +104,4 @@
 - [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
 - [ ] 发布负责人确认全部必需验收项
 
-当前分支名带有 `-audit-fixes` 后缀，不符合正式发布工作流要求的精确分支名 `release/commbox-v1.1.2`。PR #15 仍保持 Draft，尚未合并；本阶段不创建正式 Tag、不发布 GitHub Release。只有全部必需人工验收完成并获得发布授权后，才从已验收 main 创建正式发布分支，并同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。
+PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。

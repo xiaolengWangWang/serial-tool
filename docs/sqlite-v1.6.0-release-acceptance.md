@@ -7,11 +7,12 @@
 - 仓库：`xiaolengWangWang/serial-tool`
 - CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（保持独立版本）
 - SQLite：`v1.6.0 / Schema v2`
-- 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 产品代码初始验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
 - 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
-- 最新诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
-- 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，尚未合并。
-- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；`d0e62a10` 只调整 Release 工作流 Tag 创建时机；`6ed800e` 只修正诊断报告字段，不修改 Schema 或分卷格式。main 基线仍为 `c963803c68f67efc467637ed58e6bee789566b15`。
+- 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
+- PR #15：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，已于 2026-12-07 07:11:55 UTC Squash 合并。
+- main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`；合并后 CommBox CI Run `47769883124` 的 Windows 2025、Ubuntu 24.04 和 Linux Race 均通过。
+- 正式候选分支：`release/commbox-v1.1.2`；同步 main 后重新构建五平台候选包。
 - CommBox CI Push Run `47762630444`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
 - CommBox CI PR Run `47762639068`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
 - SQLite v1.6 implementation PR Run `47762639065`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
@@ -22,8 +23,8 @@
 - 诊断包对 Sidecar 摘要采用 64 MiB 内存保护上限；超过时记录警告，不影响恢复端 256 MiB 的显式恢复上限。
 - 四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
 - v1.1.2 Tag：未创建；GitHub Release：未发布（已重新查询 GitHub Tag / Release 接口，均不存在）。当前五平台产物是 Actions 预览附件，不是正式 Release。
-- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；当前审核分支为 `release/commbox-v1.1.2-audit-fixes`。
-- 当前只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。Release 工作流已修复为仅在最终发布门控通过后创建 Tag。
+- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；该分支现用于同步 main 并生成发布候选构建。
+- 本次已合并代码，但尚未正式发版：不创建正式 Tag、不发布正式版本。Release 工作流已修复为仅在最终发布门控通过后创建 Tag。
 
 ## 历史实施与性能快照
 
@@ -196,7 +197,7 @@ UID 优化后 Profile 的 Linux `Syscall6` 样本占比降至约 4.78%～5.96%�
 - 当前代码提交 `37f43d4` 的 Windows/Linux 全量测试、Linux Race Detector、五平台构建均已通过。
 - 最新五平台产物已下载核验：外层 ZIP CRC 全部通过，Windows 完整包/GUI 包 SHA-256 全部匹配，Linux 二进制架构与版本号正确，macOS DMG 原生 Runner 挂载和签名检查通过。
 - Windows/macOS GUI 实机验收、真实串口 loopback、50 MiB 阈值小时级多卷压力和人工失败批次恢复演练仍待完成。
-- 当前审核分支不是正式发布分支；PR 合并后创建 `release/commbox-v1.1.2`，再执行正式发布工作流。
+- PR #15 已合并 main；`release/commbox-v1.1.2` 已存在，正在同步至合并后的 main 并重新执行发布候选构建。
 - CommBox v1.1.2 Tag 尚未创建，GitHub Release 尚未发布。
 - 在代码修复、集中复核、最新提交统一测试及必需的实机验收全部完成前，不创建正式 Tag、不发布正式版本。
 
