@@ -1,26 +1,26 @@
 # CommBox / VirtualCOM SQLite v1.6.0 — 发布验收记录
 
-> 本文包含此前 SQLite v1.6.0 实施阶段的历史性能与 CI 快照。历史快照不代表当前 CommBox v1.1.2 审核修复分支已经重新验收通过；当前状态以本节为准。
+> 本文包含 SQLite v1.6.0 的历史性能快照，以及 CommBox v1.1.2 当前代码分支的独立验收状态。历史快照不替代当前 Run 和现场证据。
 
 ## 当前发布状态（2026-12-07）
 
 - 仓库：`xiaolengWangWang/serial-tool`
-- CommBox 目标版本：`v1.1.2`
-- VirtualCOM 独立版本：`v0.2.3`（本次不升级）
+- CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（保持独立版本）
 - SQLite：`v1.6.0 / Schema v2`
-- 发布准备 PR：[#14](https://github.com/xiaolengWangWang/serial-tool/pull/14)，已合并 main。
-- 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Draft，目标分支 main，尚未合并。
-- 当前代码验收基线：`69ea4289944d385db24e51924606a1565912d7c4`；审核分支相对 main 领先 52 个提交、落后 0 个提交。
-- CommBox CI Push Run `47720278092`：Windows 2025、Ubuntu 24.04 均通过；Windows GUI/native layout 测试、静态检查及 Linux race tests 均通过。
-- CommBox CI PR Run `47720286533`：Windows 2025、Ubuntu 24.04 均通过。
-- SQLite v1.6 implementation CI PR Run `47720286616`：macOS、Windows、Linux throughput、Linux race 均通过。
-- Build and release PR Run `47720286530`：仅 Windows AMD64 构建通过，Artifact `release-windows-amd64`（ID `16017087408`）；race、macOS、Linux 及 release job 均未在该 PR 运行中执行。
-- Build and release Push Run `47720278061`：已取消，没有生成当前基线的五平台构建产物。
-- 因此，当前代码基线尚未完成五平台构建与 Build workflow 专项 Race Detector；本次文档提交会触发 release 分支 push 工作流，以运行 Windows AMD64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64 构建及 race job。
-- v1.1.2 Tag：未创建；GitHub Release：未发布。
-- 尚需人工验收：Windows/macOS GUI 启动与数据库管理操作、真实串口 loopback、50 MiB 阈值小时级多卷压力、失败批次人工恢复演练，以及参考硬件性能复测。
-- 正式发布工作流要求分支名严格为 `release/commbox-v1.1.2`；当前审核分支带有 `-audit-fixes` 后缀，需在 PR 审查、合并及验收通过后从已验收 main 创建正式发布分支。
-- 本阶段只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。
+- 当前代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，尚未合并。
+- PR 相对 main 领先 56 个提交、落后 0 个提交；main 基线：`c963803c68f67efc467637ed58e6bee789566b15`。
+- CommBox CI Push Run `47752973355`：Windows 2025、Ubuntu 24.04 全量测试与静态检查通过。
+- CommBox CI PR Run `47752980133`：Windows 2025、Ubuntu 24.04 通过。
+- SQLite v1.6 implementation PR Run `47752980138`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
+- Build and release Push Run `47752973540`：Windows x64、macOS Intel / Apple Silicon、Linux AMD64 / ARM64 五平台构建通过；Build workflow Race Detector 通过。
+- Build and release PR Run `47752980316`：Windows AMD64 构建通过；PR 事件下 Race、Android、Release Job 按条件跳过。Race 已由 Push Run 和 SQLite CI 单独验收。
+- 五个平台 Actions Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact digest 一致、ZIP CRC 全部通过；Windows 完整包和 GUI 包内部 SHA-256 全部匹配；Linux 二进制架构、版本与 SQLite 驱动元数据已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和签名检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
+- 新增关闭重试、Sidecar 持久化失败保护、Lease 清理重试、v2 摘要篡改拒绝和 v1 兼容警告测试，当前提交对应的 CommBox / SQLite 自动化工作流全部通过。
+- 四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
+- v1.1.2 Tag：未创建；GitHub Release：未发布。当前五平台产物是 Actions 预览附件，不是正式 Release。
+- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；当前审核分支为 `release/commbox-v1.1.2-audit-fixes`。
+- 当前只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。
 
 ## 历史实施与性能快照
 
