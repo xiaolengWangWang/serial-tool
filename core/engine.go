@@ -826,9 +826,6 @@ func (e *Engine) acceptLoop(listener net.Listener, epoch uint64) {
 		if err != nil {
 			e.Lock()
 			active := e.listener == listener && e.epoch == epoch
-			if active {
-				atomic.StoreInt32(&e.state, int32(StateDisconnected))
-			}
 			e.Unlock()
 			if active {
 				msg := "TCP 监听错误: " + err.Error()
@@ -876,9 +873,6 @@ func (e *Engine) readTCP(connection *trackedConnection) {
 		mode := e.mode
 		manual := atomic.LoadUint32(&connection.manualClose) == 1
 		reconnect := e.reconnectAddr != "" && !manual
-		if active && mode == ModeTCPClient && !reconnect {
-			atomic.StoreInt32(&e.state, int32(StateDisconnected))
-		}
 		stop := e.reconnectStop
 		e.Unlock()
 		if active {
@@ -973,7 +967,6 @@ func (e *Engine) readUDP(conn *net.UDPConn, epoch uint64) {
 			active := e.udp == conn && e.epoch == epoch
 			if active {
 				e.udp, e.udpPeer, e.udpDialed = nil, nil, false
-				atomic.StoreInt32(&e.state, int32(StateDisconnected))
 			}
 			e.Unlock()
 			if active {
@@ -1017,7 +1010,6 @@ func (e *Engine) readSerial(p io.ReadWriteCloser, epoch uint64) {
 			traffic := e.sessionTrafficLocked()
 			if active {
 				e.port = nil
-				atomic.StoreInt32(&e.state, int32(StateDisconnected))
 			}
 			e.Unlock()
 			if active {
