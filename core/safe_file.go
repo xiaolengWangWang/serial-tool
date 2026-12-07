@@ -39,7 +39,11 @@ func openRegularFile(path string) (*os.File, error) {
 // replacing an existing destination. The caller remains responsible for
 // removing the temporary name; both paths must be on the same filesystem.
 func publishFileNoReplace(tempPath, destinationPath string) error {
-	if err := os.Link(tempPath, destinationPath); err != nil {
+	return publishFileNoReplaceWithLink(tempPath, destinationPath, os.Link)
+}
+
+func publishFileNoReplaceWithLink(tempPath, destinationPath string, link func(string, string) error) error {
+	if err := link(tempPath, destinationPath); err != nil {
 		return fmt.Errorf("原子发布文件失败（目标不得覆盖）：%w", err)
 	}
 	return nil
