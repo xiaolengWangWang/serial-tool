@@ -7,20 +7,21 @@
 - 仓库：`xiaolengWangWang/serial-tool`
 - CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（保持独立版本）
 - SQLite：`v1.6.0 / Schema v2`
-- 当前代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 最新发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
 - 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，尚未合并。
-- 代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；其后仅追加验收文档提交，产品代码未变化。main 基线：`c963803c68f67efc467637ed58e6bee789566b15`。
-- CommBox CI Push Run `47752973355`：Windows 2025、Ubuntu 24.04 全量测试与静态检查通过。
-- CommBox CI PR Run `47752980133`：Windows 2025、Ubuntu 24.04 通过。
-- SQLite v1.6 implementation PR Run `47752980138`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
-- Build and release Push Run `47752973540`：Windows x64、macOS Intel / Apple Silicon、Linux AMD64 / ARM64 五平台构建通过；Build workflow Race Detector 通过。
-- Build and release PR Run `47752980316`：Windows AMD64 构建通过；PR 事件下 Race、Android、Release Job 按条件跳过。Race 已由 Push Run 和 SQLite CI 单独验收。
+- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；后续 `d0e62a10` 只调整 Release 工作流 Tag 创建时机，没有修改应用代码或 Schema。main 基线仍为 `c963803c68f67efc467637ed58e6bee789566b15`。
+- CommBox CI Push Run `47759244980`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
+- CommBox CI PR Run `47759251468`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
+- SQLite v1.6 implementation PR Run `47759251256`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
+- Build and release Push Run `47759244947`：Windows x64、macOS Intel / Apple Silicon、Linux AMD64 / ARM64 五平台构建通过；Race Detector 通过。
+- Build and release PR Run `47759251285`：Windows AMD64 构建通过；PR 事件下 Race、Android、Release Job 按条件跳过。Race 已由 Push Run 和 SQLite CI 单独验收。
 - 五个平台 Actions Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact digest 一致、ZIP CRC 全部通过；Windows 完整包和 GUI 包内部 SHA-256 全部匹配；Linux 二进制架构、版本与 SQLite 驱动元数据已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和签名检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
 - 新增关闭重试、Sidecar 持久化失败保护、Lease 清理重试、v2 摘要篡改拒绝和 v1 兼容警告测试，当前提交对应的 CommBox / SQLite 自动化工作流全部通过。
 - 四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
-- v1.1.2 Tag：未创建；GitHub Release：未发布。当前五平台产物是 Actions 预览附件，不是正式 Release。
+- v1.1.2 Tag：未创建；GitHub Release：未发布（已重新查询 GitHub Tag / Release 接口，均不存在）。当前五平台产物是 Actions 预览附件，不是正式 Release。
 - 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；当前审核分支为 `release/commbox-v1.1.2-audit-fixes`。
-- 当前只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。
+- 当前只继续开发、修复、验证；不合并 main、不创建正式 Tag、不发布正式版本。Release 工作流已修复为仅在最终发布门控通过后创建 Tag。
 
 ## 历史实施与性能快照
 
