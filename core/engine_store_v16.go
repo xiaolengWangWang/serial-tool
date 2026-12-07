@@ -547,6 +547,7 @@ type failedBatchSidecar struct {
 	CreatedAt int64 `json:"created_at"`
 	Events []UnifiedEvent `json:"events"`
 	SHA256 string `json:"sha256"`
+	ChecksumVerified bool `json:"-"`
 }
 
 func writeFailedBatchSidecar(dir string, db *UnifiedDB, events []UnifiedEvent) (string, error) {
@@ -746,7 +747,7 @@ func writeFailedBatchSidecarAtLimitContext(ctx context.Context, dir string, db *
 	}
 	sidecar.SHA256 = hex.EncodeToString(checksum.Sum(nil))
 	limited.writer = f
-	if err := limited.Write([]byte(",\"sha256\":\"" + sidecar.SHA256 + "\"}")); err != nil {
+	if _, err := limited.Write([]byte(",\"sha256\":\"" + sidecar.SHA256 + "\"}")); err != nil {
 		cleanup()
 		return "", err
 	}
