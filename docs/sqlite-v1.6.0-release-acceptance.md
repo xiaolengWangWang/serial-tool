@@ -12,7 +12,7 @@
 - 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
 - PR #15：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，已于 2026-12-07 07:11:55 UTC Squash 合并。
 - 产品代码 PR #15 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`。
-- 文档 PR #16 合并提交：`0951f98813cce48edff1f5a8f0e73f4f0524c240`；main 当前 HEAD 为该提交，合并后 CommBox CI Run `47778072553` 的 Windows 2025、Ubuntu 24.04 均通过。
+- 文档 PR #16 合并提交：`0951f98813cce48edff1f5a8f0e73f4f0524c240`；PR #17 文档更新基线 main HEAD 为该提交，合并后 CommBox CI Run `47778072553` 的 Windows 2025、Ubuntu 24.04 均通过。
 - 正式候选分支：`release/commbox-v1.1.2`；最新候选构建源码提交 `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`。其后的提交仅同步验收文档，不修改产品代码。
 - CommBox CI Push Run `47762630444`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
 - CommBox CI PR Run `47762639068`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。

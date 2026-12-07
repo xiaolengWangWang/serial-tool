@@ -10,7 +10,7 @@
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Closed / Merged；64 个开发提交以一个 Squash commit 合入，26 个变更文件
 - 产品代码 PR #15 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
 - 文档 PR #16 合并提交：`0951f98813cce48edff1f5a8f0e73f4f0524c240`（2026-12-07 08:11:19 UTC，3 个 Markdown 文件）
-- main 当前 HEAD：`0951f98813cce48edff1f5a8f0e73f4f0524c240`
+- PR #17 文档更新基线 main HEAD：`0951f98813cce48edff1f5a8f0e73f4f0524c240`
 - 正式候选分支：`release/commbox-v1.1.2`，当前候选构建提交 `d28535baaba95b0aa3fee22ff19cd9efb35b62fa`（以 main 合并提交为第一父提交，仅增加验收记录同步）
 - PR #15 合并前未收到独立 Review submission 或 inline review thread；独立代码审查仍列为正式发布前待办
 - 正式 Tag：未创建
