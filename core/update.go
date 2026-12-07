@@ -361,7 +361,10 @@ type downloadRefused struct{ error }
 
 // downloadAsset 是不含域名白名单的下载实现,白名单在 DownloadUpdate 里把关。
 // SHA-256 是强制项:没有可信校验和的安装包不能落盘供安装。
+const maxUpdateDownloadBytes int64 = 512 << 20
+
 func downloadAsset(ctx context.Context, info UpdateInfo, dir string, progress func(done, total int64)) (string, error) {
+	if info.AssetSize < 0 || info.AssetSize > maxUpdateDownloadBytes { return "", errors.New("更新包超过下载容量限制") }
 	if !validSHA256(info.SHA256) {
 		return "", errors.New("更新包缺少有效 SHA-256，拒绝下载")
 	}
@@ -446,6 +449,7 @@ func (d *resumableDownload) fetch(parent context.Context, assetURL string) error
 		return fmt.Errorf("下载失败: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.ContentLength > maxUpdateDownloadBytes || (resp.StatusCode == http.StatusPartialContent && resp.ContentLength > maxUpdateDownloadBytes-d.done) { return downloadFatal{errors.New("更新包超过下载容量限制")} }
 	switch {
 	case d.done > 0 && resp.StatusCode == http.StatusPartialContent &&
 		strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", d.done)):
@@ -469,6 +473,7 @@ func (d *resumableDownload) fetch(parent context.Context, assetURL string) error
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			stall.Reset(downloadStallTimeout)
+			if int64(n) > maxUpdateDownloadBytes-d.done { return downloadFatal{errors.New("更新包超过下载容量限制")} }
 			if _, err := d.file.Write(buf[:n]); err != nil {
 				return downloadFatal{err}
 			}
