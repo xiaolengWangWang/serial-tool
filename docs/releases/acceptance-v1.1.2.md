@@ -7,7 +7,7 @@
 - 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
 - main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- PR 差异：领先 main 56 个提交、落后 0 个提交；26 个文件
+- 代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；其后仅追加验收文档提交，产品代码未变化。
 - 独立 PR Review：尚无 Review submission 或 inline review thread
 - 正式 Tag：未创建
 - GitHub Release：未发布

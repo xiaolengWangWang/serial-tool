@@ -9,7 +9,7 @@
 - SQLite：`v1.6.0 / Schema v2`
 - 当前代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
 - 当前审核修复 PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，尚未合并。
-- PR 相对 main 领先 56 个提交、落后 0 个提交；main 基线：`c963803c68f67efc467637ed58e6bee789566b15`。
+- 代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；其后仅追加验收文档提交，产品代码未变化。main 基线：`c963803c68f67efc467637ed58e6bee789566b15`。
 - CommBox CI Push Run `47752973355`：Windows 2025、Ubuntu 24.04 全量测试与静态检查通过。
 - CommBox CI PR Run `47752980133`：Windows 2025、Ubuntu 24.04 通过。
 - SQLite v1.6 implementation PR Run `47752980138`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
