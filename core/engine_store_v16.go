@@ -279,6 +279,7 @@ func (s *EngineStore) endSessionLocked(uid string) error {
 	if err := s.db.EndSession(context.Background(), uid, time.Now().UTC().UnixMilli()); err != nil {
 		return err
 	}
+	delete(s.sessions, uid)
 	if s.currentSession == uid {
 		s.currentSession = ""
 	}
@@ -442,6 +443,7 @@ func (s *EngineStore) EndSessionID(handle int64) {
 	delete(s.background, handle)
 	if ok {
 		_ = s.db.EndSession(context.Background(), session.uid, time.Now().UTC().UnixMilli())
+		delete(s.sessions, session.uid)
 	}
 }
 
