@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -328,5 +329,94 @@ func TestRecoverFailedBatchSidecarReconcilesAcrossSealedVolumes(t *testing.T) {
 		if i == 1 && (committedCount != 0 || missingCount != 1) {
 			t.Fatalf("active volume contains committed/missing events = %d/%d, want 0/1", committedCount, missingCount)
 		}
+	}
+}
+
+
+func TestRecoverFailedBatchSidecarRejectsTamperedV2Checksum(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close EngineStore: %v", err)
+		}
+	}()
+
+	ctx := context.Background()
+	base := time.Now().UTC().UnixMilli()
+	event := failedBatchRecoveryTestEvent("recovery-tampered-v2", "TX", base)
+	path, err := writeFailedBatchSidecarAt(dir, store.db, []UnifiedEvent{event}, base+100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(data), "failed batch recovery test", "tamper batch recovery test", 1)
+	if tampered == string(data) {
+		t.Fatal("test event summary was not found in the serialized sidecar")
+	}
+	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecoverFailedBatchSidecar(ctx, path); err == nil ||
+		!strings.Contains(err.Error(), "SHA-256 校验失败") {
+		t.Fatalf("tampered v2 sidecar error = %v, want embedded checksum failure", err)
+	}
+}
+
+func TestRecoverFailedBatchSidecarV1ReturnsUnverifiedWarning(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close EngineStore: %v", err)
+		}
+	}()
+
+	ctx := context.Background()
+	base := time.Now().UTC().UnixMilli()
+	event := failedBatchRecoveryTestEvent("recovery-legacy-v1", "RX", base)
+	path, err := writeFailedBatchSidecarAt(dir, store.db, []UnifiedEvent{event}, base+100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]json.RawMessage
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["format_version"] = json.RawMessage("1")
+	delete(document, "sha256")
+	legacy, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := store.RecoverFailedBatchSidecar(ctx, path)
+	if err != nil {
+		t.Fatalf("explicit v1 sidecar recovery failed: %v", err)
+	}
+	if result.ChecksumVerified {
+		t.Fatal("legacy v1 sidecar was incorrectly reported as checksum-verified")
+	}
+	if len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, " "), "旧版 v1") {
+		t.Fatalf("legacy v1 recovery warnings = %v, want an explicit checksum warning", result.Warnings)
+	}
+	if result.RecoveredEvents != 1 || result.TotalEvents != 1 {
+		t.Fatalf("legacy v1 recovery result = %+v, want one recovered event", result)
 	}
 }
