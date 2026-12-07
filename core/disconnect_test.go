@@ -222,11 +222,34 @@ func TestManualDisconnectIsReportedAsLocal(t *testing.T) {
 	if err := engine.Connect(Config{Mode: ModeTCPClient, Address: listener.Addr().String(), Baud: 115200, DataBits: 8, StopBits: 1}); err != nil {
 		t.Fatal(err)
 	}
+	sessionUID := engine.store.CurrentSessionUID()
 	engine.Disconnect()
 
 	line := sink.wait(t, "连接已断开")
 	if !strings.Contains(line, "本端(客户端)主动断开") {
 		t.Errorf("手动断开应报告为本端断开: %s", line)
+	}
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var direction, eventType, status string
+	var payload []byte
+	err = db.QueryRow(`SELECT e.direction,e.event_type,e.status,p.raw_bytes
+		FROM events e
+		JOIN sessions s ON s.id=e.session_id
+		JOIN event_payloads p ON p.event_id=e.id
+		WHERE s.session_uid=? AND e.event_type='DISCONNECT'
+		ORDER BY e.id DESC LIMIT 1`, sessionUID).Scan(&direction, &eventType, &status, &payload)
+	if err != nil {
+		t.Fatalf("manual disconnect event was not persisted for session %s: %v", sessionUID, err)
+	}
+	if direction != "SYS" || eventType != "DISCONNECT" || status != "INFO" ||
+		!strings.Contains(string(payload), "用户在本程序上断开") {
+		t.Fatalf("manual disconnect event = direction %s, type %s, status %s, payload %q",
+			direction, eventType, status, payload)
 	}
 }
 

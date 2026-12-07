@@ -234,6 +234,13 @@ func ensureUnifiedSchema(ctx context.Context, db *sql.DB) error {
 }
 
 
+func normalizedSessionConfigJSON(value string) string {
+	if value == "" {
+		return "{}"
+	}
+	return value
+}
+
 type UnifiedSession struct {
 	UID        string
 	Protocol   string
@@ -295,14 +302,15 @@ func (u *UnifiedDB) ensureSession(ctx context.Context, session UnifiedSession, o
 			return err
 		}
 	}
-	var protocol, transport, target string
+	var protocol, transport, target, configJSON string
 	var startedAt int64
-	if err := tx.QueryRowContext(ctx, "SELECT protocol, transport, target, started_at FROM sessions WHERE session_uid=?", session.UID).
-		Scan(&protocol, &transport, &target, &startedAt); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT protocol, transport, target, config_json, started_at FROM sessions WHERE session_uid=?", session.UID).
+		Scan(&protocol, &transport, &target, &configJSON, &startedAt); err != nil {
 		return err
 	}
-	if protocol != session.Protocol || transport != session.Transport || target != session.Target || startedAt != session.StartedAt {
-		return fmt.Errorf("session_uid %s 已存在，但协议、目标或开始时间不一致", session.UID)
+	if protocol != session.Protocol || transport != session.Transport || target != session.Target ||
+		configJSON != session.ConfigJSON || startedAt != session.StartedAt {
+		return fmt.Errorf("session_uid %s 已存在，但协议、目标、配置或开始时间不一致", session.UID)
 	}
 	return tx.Commit()
 }

@@ -2,14 +2,15 @@ package core
 
 import (
 	"archive/zip"
-	"time"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readDiagnosticEntry(t *testing.T, archive *zip.ReadCloser, name string) string {
@@ -60,6 +61,9 @@ func TestExportDiagnosticBundleIsMetadataOnly(t *testing.T) {
 		t.Fatalf("diagnostic manifest = %+v", report)
 	}
 	if report.RawPayloadsIncluded { t.Fatal("diagnostic package must not include raw payloads") }
+	if strings.Contains(manifestText, `"checksum_verified"`) {
+		t.Fatal("volume diagnostics must not report an SHA-256 checksum that is not calculated")
+	}
 	if len(report.Volumes) != 1 || !report.Volumes[0].IntegrityOK || report.Volumes[0].ForeignKeyViolations != 0 {
 		t.Fatalf("volume integrity report = %+v", report.Volumes)
 	}
@@ -114,6 +118,48 @@ func TestExportDiagnosticBundleSummarizesFailedBatchWithoutPayload(t *testing.T)
 	}
 	if strings.Contains(index, "FAILED-BATCH-RAW-SECRET") || strings.Contains(index, "198.51.100.7:502") {
 		t.Fatal("failed batch summary leaked raw payload or target")
+	}
+}
+
+func TestExportDiagnosticBundleRedactsLocalDataDirectoryFromErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sensitive-home-path-marker", "CommBox", "data")
+	store, err := OpenEngineStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	store.mu.Lock()
+	store.lastRotationError = fmt.Errorf("archive failed for %s: permission denied", dir)
+	store.mu.Unlock()
+	// A directory with a sidecar filename causes ReadFile to return an OS error
+	// that normally embeds the absolute path.
+	badSidecar := filepath.Join(dir, "commbox-failed-batch-path-leak.json")
+	if err := os.Mkdir(badSidecar, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "redacted-diagnostic.zip")
+	if _, err := store.ExportDiagnosticBundle(context.Background(), destination); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.OpenReader(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+
+	for _, name := range []string{"manifest.json", "failed-batches/index.json"} {
+		content := readDiagnosticEntry(t, archive, name)
+		if strings.Contains(content, dir) || strings.Contains(content, "sensitive-home-path-marker") {
+			t.Fatalf("%s leaked the absolute data directory: %s", name, content)
+		}
+	}
+	var report DiagnosticReport
+	if err := json.Unmarshal([]byte(readDiagnosticEntry(t, archive, "manifest.json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report.LastRotationError, "<data-dir>") {
+		t.Fatalf("last rotation error was not sanitized: %q", report.LastRotationError)
 	}
 }
 

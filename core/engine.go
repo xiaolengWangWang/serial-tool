@@ -157,8 +157,11 @@ func (e *Engine) notifyClosed() {
 
 // recordEvent 把断开等事件报文持久化到数据库(source=断开),
 // 此时会话尚未结束,写入的记录归属当前会话。
-func (e *Engine) recordEvent(message string) {
+func (e *Engine) recordEventForSession(sessionKey, message string) {
 	packet := e.newPacket("EVENT", "", "", "", "断开", "", []byte(message))
+	// Disconnect increments the connection epoch before shutting down sockets.
+	// Keep the event attached to the session that is actually being closed.
+	packet.SessionKey = sessionKey
 	if err := e.store.Record(packet); err != nil {
 		e.emitLog("SQLite 事件写入失败: " + err.Error())
 	}
@@ -647,6 +650,7 @@ func serialMode(cfg Config) *serial.Mode {
 func (e *Engine) Disconnect() {
 	previous := ConnState(atomic.SwapInt32(&e.state, int32(StateDisconnected)))
 	e.Lock()
+	sessionKey := fmt.Sprintf("%s-%d", e.idPrefix, e.epoch)
 	e.epoch++
 	stop := e.reconnectStop
 	e.reconnectStop = nil
@@ -687,9 +691,11 @@ func (e *Engine) Disconnect() {
 			}, reason)
 		}
 		e.emitLog(msg)
-		e.recordEvent(msg)
+		e.recordEventForSession(sessionKey, msg)
+		if err := e.store.EndSessionUID(sessionKey); err != nil {
+			e.emitLog("SQLite 会话关闭失败: " + err.Error())
+		}
 	}
-	e.store.EndSession()
 	if p != nil {
 		_ = p.Close()
 	}

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,6 +68,7 @@ type FailedBatchDiagnostic struct {
 	FirstEventAt int64 `json:"first_event_at,omitempty"`
 	LastEventAt int64 `json:"last_event_at,omitempty"`
 	Error string `json:"error,omitempty"`
+	ChecksumVerified bool `json:"checksum_verified"`
 }
 
 type DiagnosticReport struct {
@@ -105,6 +105,29 @@ type diagnosticStoreSnapshot struct {
 	lastRotationError string
 }
 
+// redactDiagnosticPath removes the local data-directory prefix from diagnostic
+// errors. SQLite and filesystem errors often include absolute paths, which must
+// not disclose a user's home directory when a support bundle is shared.
+func redactDiagnosticPath(message, dir string) string {
+	if message == "" || strings.TrimSpace(dir) == "" {
+		return message
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		root = filepath.Clean(dir)
+	}
+	candidates := []string{root, filepath.ToSlash(root)}
+	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil && resolved != root {
+		candidates = append(candidates, resolved, filepath.ToSlash(resolved))
+	}
+	for _, candidate := range candidates {
+		if candidate != "" {
+			message = strings.ReplaceAll(message, candidate, "<data-dir>")
+		}
+	}
+	return message
+}
+
 func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -119,7 +142,7 @@ func (s *EngineStore) diagnosticSnapshot() (diagnosticStoreSnapshot, error) {
 		recorder: s.recorder.Stats(),
 	}
 	if s.lastRotationError != nil {
-		snapshot.lastRotationError = s.lastRotationError.Error()
+		snapshot.lastRotationError = redactDiagnosticPath(s.lastRotationError.Error(), s.dir)
 	}
 	return snapshot, nil
 }
@@ -131,7 +154,7 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 		var err error
 		volume, err = readUnifiedVolumeFile(ctx, path)
 		if err != nil {
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 	}
@@ -165,46 +188,46 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 	}
 
 	db, err := sql.Open("sqlite", unifiedSQLiteURI(path, "ro", false))
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-	if err := db.PingContext(ctx); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := db.PingContext(ctx); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	if err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&report.SQLiteVersion); err != nil {
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
 
 	integrityRows, err := db.QueryContext(ctx, "PRAGMA integrity_check")
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	var integrityMessages []string
 	for integrityRows.Next() {
 		var message string
 		if err := integrityRows.Scan(&message); err != nil {
 			integrityRows.Close()
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 		if len(integrityMessages) < 100 { integrityMessages = append(integrityMessages, message) }
 	}
 	if err := integrityRows.Err(); err != nil {
 		integrityRows.Close()
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
-	if err := integrityRows.Close(); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := integrityRows.Close(); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	report.IntegrityOK = len(integrityMessages) == 1 && integrityMessages[0] == "ok"
 	report.IntegrityCheck = strings.Join(integrityMessages, "; ")
 	if len(integrityMessages) == 0 { report.IntegrityCheck = "no result" }
 
 	fkRows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
-	if err != nil { report.Error = err.Error(); return report, volume, err }
+	if err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	for fkRows.Next() {
 		var table, parent string
 		var rowID sql.NullInt64
 		var fkID int
 		if err := fkRows.Scan(&table, &rowID, &parent, &fkID); err != nil {
 			fkRows.Close()
-			report.Error = err.Error()
+			report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 			return report, volume, err
 		}
 		report.ForeignKeyViolations++
@@ -214,36 +237,58 @@ func inspectDiagnosticVolume(ctx context.Context, path string, active unifiedVol
 	}
 	if err := fkRows.Err(); err != nil {
 		fkRows.Close()
-		report.Error = err.Error()
+		report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path))
 		return report, volume, err
 	}
-	if err := fkRows.Close(); err != nil { report.Error = err.Error(); return report, volume, err }
+	if err := fkRows.Close(); err != nil { report.Error = redactDiagnosticPath(err.Error(), filepath.Dir(path)); return report, volume, err }
 	return report, volume, nil
 }
 
-func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []string) {
+func collectFailedBatchDiagnostics(ctx context.Context, dir string) ([]FailedBatchDiagnostic, []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	paths, err := filepath.Glob(filepath.Join(dir, "commbox-failed-batch-*.json"))
-	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%v", err)} }
+	if err != nil { return nil, []string{fmt.Sprintf("扫描失败批次 sidecar 失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]FailedBatchDiagnostic, 0, len(paths))
 	warnings := make([]string, 0)
 	for _, path := range paths {
-		item := FailedBatchDiagnostic{Filename: filepath.Base(path)}
-		info, err := os.Stat(path)
-		if err != nil { item.Error = err.Error(); out = append(out, item); warnings = append(warnings, item.Filename+": "+err.Error()); continue }
-		if info.Size() > diagnosticSidecarReadLimit {
-			item.Error = fmt.Sprintf("sidecar 超过 %d 字节安全读取上限", diagnosticSidecarReadLimit)
-			out = append(out, item)
-			warnings = append(warnings, item.Filename+": "+item.Error)
-			continue
+		if err := ctx.Err(); err != nil {
+			return out, append(warnings, "诊断导出已取消："+err.Error())
 		}
-		data, err := os.ReadFile(path)
-		if err != nil { item.Error = err.Error(); out = append(out, item); warnings = append(warnings, item.Filename+": "+err.Error()); continue }
+		item := FailedBatchDiagnostic{Filename: filepath.Base(path)}
+		data, err := readBoundedRegularFileWithContext(ctx, path, diagnosticSidecarReadLimit)
+		if err != nil { item.Error = redactDiagnosticPath(err.Error(), dir); out = append(out, item); warnings = append(warnings, item.Filename+": "+item.Error); continue }
 		var sidecar failedBatchSidecar
 		if err := json.Unmarshal(data, &sidecar); err != nil {
 			item.Error = err.Error()
 			out = append(out, item)
 			warnings = append(warnings, item.Filename+": sidecar 格式无效")
+			continue
+		}
+		switch sidecar.FormatVersion {
+		case 1:
+			if sidecar.SHA256 != "" {
+				item.Error = "旧版 Sidecar 的 SHA-256 字段无效"
+				out = append(out, item)
+				warnings = append(warnings, item.Filename+": 旧版 Sidecar 字段无效")
+				continue
+			}
+			item.ChecksumVerified = false
+			warnings = append(warnings, item.Filename+": 旧版 Sidecar 没有嵌入式 SHA-256")
+		case 2:
+			if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+				item.Error = err.Error()
+				out = append(out, item)
+				warnings = append(warnings, item.Filename+": SHA-256 校验失败")
+				continue
+			}
+			item.ChecksumVerified = true
+		default:
+			item.Error = fmt.Sprintf("不支持的 sidecar 版本：%d", sidecar.FormatVersion)
+			out = append(out, item)
+			warnings = append(warnings, item.Filename+": sidecar 版本无效")
 			continue
 		}
 		item.StoreUID, item.VolumeID, item.CreatedAt = sidecar.StoreUID, sidecar.VolumeID, sidecar.CreatedAt
@@ -263,15 +308,21 @@ func collectFailedBatchDiagnostics(dir string) ([]FailedBatchDiagnostic, []strin
 	return out, warnings
 }
 
-func collectArchiveManifests(dir string) ([]ArchiveManifest, []string) {
+func collectArchiveManifests(ctx context.Context, dir string) ([]ArchiveManifest, []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	paths, err := filepath.Glob(filepath.Join(dir, "archives", "*.manifest.json"))
-	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%v", err)} }
+	if err != nil { return nil, []string{fmt.Sprintf("扫描归档清单失败：%s", redactDiagnosticPath(err.Error(), dir))} }
 	sort.Strings(paths)
 	out := make([]ArchiveManifest, 0, len(paths))
 	warnings := make([]string, 0)
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+err.Error()); continue }
+		if err := ctx.Err(); err != nil {
+			return out, append(warnings, "诊断导出已取消："+err.Error())
+		}
+		data, err := readBoundedRegularFileWithContext(ctx, path, 1<<20)
+		if err != nil { warnings = append(warnings, filepath.Base(path)+": "+redactDiagnosticPath(err.Error(), dir)); continue }
 		var manifest ArchiveManifest
 		if err := json.Unmarshal(data, &manifest); err != nil {
 			warnings = append(warnings, filepath.Base(path)+": 归档清单格式无效")
@@ -292,22 +343,10 @@ func writeDiagnosticZipEntry(writer *zip.Writer, name string, data []byte) error
 }
 
 func publishDiagnosticFile(tempPath, destination string) error {
-	if err := os.Link(tempPath, destination); err == nil {
-		return os.Remove(tempPath)
-	}
-	source, err := os.Open(tempPath)
-	if err != nil { return err }
-	defer source.Close()
-	target, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil { return err }
-	_, copyErr := io.Copy(target, source)
-	syncErr := target.Sync()
-	closeErr := target.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil {
-		_ = os.Remove(destination)
-		return errors.Join(copyErr, syncErr, closeErr)
-	}
-	return os.Remove(tempPath)
+	// The temporary file is in the destination directory, so a hard link is
+	// an atomic same-filesystem publication and cannot replace an existing path.
+	// The caller removes the temporary name after publication.
+	return publishFileNoReplace(tempPath, destination)
 }
 
 func (s *EngineStore) diagnosticVolumeList(ctx context.Context) (diagnosticStoreSnapshot, unifiedVolumeFile, []string, error) {
@@ -355,7 +394,9 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 
 	// Keep the volume chain stable during inspection, but only hold EngineStore.mu
 	// long enough to copy the state snapshot. Packet writes continue through the WAL.
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return result, fmt.Errorf("等待诊断导出锁超时：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 	snapshot, active, paths, err := s.diagnosticVolumeList(ctx)
 	if err != nil {
@@ -382,7 +423,7 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 		report.Volumes = append(report.Volumes, volumeReport)
 		if inspectErr != nil {
 			report.VolumeChainValid = false
-			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 检查失败：%v", filepath.Base(path), inspectErr))
+			report.Warnings = append(report.Warnings, fmt.Sprintf("%s 检查失败：%s", filepath.Base(path), redactDiagnosticPath(inspectErr.Error(), snapshot.dir)))
 			continue
 		}
 		chain = append(chain, volume)
@@ -399,15 +440,15 @@ func (s *EngineStore) ExportDiagnosticBundle(ctx context.Context, destination st
 		report.VolumeChainValid = false
 	} else if err := validateUnifiedVolumeChain(chain); err != nil {
 		report.VolumeChainValid = false
-		report.Warnings = append(report.Warnings, "分卷链校验失败："+err.Error())
+		report.Warnings = append(report.Warnings, "分卷链校验失败："+redactDiagnosticPath(err.Error(), snapshot.dir))
 	}
 
 	var sidecarWarnings []string
-	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(snapshot.dir)
+	report.FailedBatches, sidecarWarnings = collectFailedBatchDiagnostics(ctx, snapshot.dir)
 	report.FailedBatchCount = len(report.FailedBatches)
 	report.Warnings = append(report.Warnings, sidecarWarnings...)
 	var archiveWarnings []string
-	report.Archives, archiveWarnings = collectArchiveManifests(snapshot.dir)
+	report.Archives, archiveWarnings = collectArchiveManifests(ctx, snapshot.dir)
 	report.ArchiveCount = len(report.Archives)
 	report.Warnings = append(report.Warnings, archiveWarnings...)
 

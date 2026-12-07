@@ -57,18 +57,12 @@ jobs:
       - name: Build Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          RELEASE_PUBLISH: ${{ inputs.publish }}
         run: |
           $version = [regex]::Match((Get-Content core/modes.go -Raw), 'const Version = "([^"]+)"').Groups[1].Value
-          if ($env:RELEASE_PUBLISH -eq 'true') {
-            $tag = 'v' + $version
-            git rev-parse --verify --quiet ($tag + '^{}') > $null
-            if ($LASTEXITCODE -ne 0) { git tag $tag }
-            ./scripts/build-release.ps1
-          } else {
-            ./scripts/build-release.ps1 -SkipTagCheck
-          }
+          # Build immutable candidate artifacts only. The formal tag is created
+          # later by the release job, after every required build, race and
+          # hardware-acceptance gate has succeeded.
+          ./scripts/build-release.ps1 -SkipTagCheck
           New-Item -ItemType Directory -Force build/release | Out-Null
           Copy-Item "build/CommBox-$version-Windows-x64.zip" build/release/
           # 生成只含主程序的 GUI ZIP，并逐文件核对 SHA256
@@ -199,7 +193,7 @@ jobs:
           path: build/release/CommBox-*-Android.apk
           if-no-files-found: error
   release:
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.hardware_acceptance_confirmed && startsWith(github.ref, 'refs/heads/release/commbox-v') && (inputs.scope == 'desktop' || inputs.scope == 'all') && needs.build.result == 'success' && needs.race.result == 'success' && (inputs.scope == 'desktop' || (inputs.scope == 'all' && needs.android.result == 'success')) }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.hardware_acceptance_confirmed && startsWith(github.ref, 'refs/heads/release/commbox-v') && needs.build.result == 'success' && needs.race.result == 'success' && ((inputs.scope == 'windows' && needs.android.result == 'skipped') || (inputs.scope == 'windows-android' && needs.android.result == 'success') || (inputs.scope == 'desktop' && needs.android.result == 'skipped') || (inputs.scope == 'all' && needs.android.result == 'success')) }}
     needs: [build, race, android]
     runs-on: ubuntu-24.04
     permissions:

@@ -3,7 +3,9 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +30,8 @@ type FailedBatchRecoveryResult struct {
 	AlreadyPresentEvents int    `json:"already_present_events"`
 	RecoveredEvents      int    `json:"recovered_events"`
 	TargetVolumeID       string `json:"target_volume_id"`
+	ChecksumVerified     bool     `json:"checksum_verified"`
+	Warnings             []string `json:"warnings,omitempty"`
 }
 
 func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
@@ -62,16 +66,65 @@ func resolveFailedBatchSidecarPath(dir, supplied string) (string, error) {
 	return path, nil
 }
 
+func verifyFailedBatchSidecarChecksum(data []byte, expected string) error {
+	if !isSHA256Hex(expected) {
+		return errors.New("失败批次 sidecar 缺少有效 SHA-256")
+	}
+	marker := []byte(",\"sha256\":\"")
+	index := bytes.LastIndex(data, marker)
+	if index < 0 {
+		return errors.New("失败批次 sidecar 缺少嵌入式 SHA-256")
+	}
+	valueStart := index + len(marker)
+	if len(data) != valueStart+sha256.Size*2+2 || string(data[valueStart+sha256.Size*2:]) != "\"}" {
+		return errors.New("失败批次 sidecar SHA-256 尾部格式无效")
+	}
+	if string(data[valueStart:valueStart+sha256.Size*2]) != expected {
+		return errors.New("失败批次 sidecar 内嵌 SHA-256 与 JSON 字段不一致")
+	}
+	hash := sha256.New()
+	_, _ = hash.Write(data[:index])
+	_, _ = hash.Write([]byte("}"))
+	if hex.EncodeToString(hash.Sum(nil)) != expected {
+		return errors.New("失败批次 sidecar SHA-256 校验失败")
+	}
+	return nil
+}
+
 func readFailedBatchSidecar(path string) (failedBatchSidecar, error) {
+	return readFailedBatchSidecarContext(context.Background(), path)
+}
+
+func readFailedBatchSidecarContext(ctx context.Context, path string) (failedBatchSidecar, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var sidecar failedBatchSidecar
-	data, err := os.ReadFile(path)
+	data, err := readBoundedRegularFileWithContext(ctx, path, maxFailedBatchRecoveryBytes)
 	if err != nil {
+		return sidecar, fmt.Errorf("读取失败批次 sidecar 失败：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
 		return sidecar, err
 	}
 	if err := json.Unmarshal(data, &sidecar); err != nil {
 		return sidecar, fmt.Errorf("失败批次 sidecar JSON 无效：%w", err)
 	}
-	if sidecar.FormatVersion != 1 {
+	if err := ctx.Err(); err != nil {
+		return sidecar, err
+	}
+	switch sidecar.FormatVersion {
+	case 1:
+		if sidecar.SHA256 != "" {
+			return sidecar, errors.New("旧版失败批次 sidecar 不应包含 SHA-256 字段")
+		}
+		sidecar.ChecksumVerified = false
+	case 2:
+		if err := verifyFailedBatchSidecarChecksum(data, sidecar.SHA256); err != nil {
+			return sidecar, err
+		}
+		sidecar.ChecksumVerified = true
+	default:
 		return sidecar, fmt.Errorf("不支持的失败批次 sidecar 版本：%d", sidecar.FormatVersion)
 	}
 	if strings.TrimSpace(sidecar.StoreUID) == "" || strings.TrimSpace(sidecar.VolumeID) == "" || sidecar.CreatedAt <= 0 {
@@ -107,12 +160,6 @@ func normalizeFailedBatchRecoveryEvent(event UnifiedEvent) UnifiedEvent {
 	}
 	if event.Payload == nil {
 		event.Payload = []byte{}
-	} else {
-		event.Payload = append([]byte(nil), event.Payload...)
-	}
-	if event.RTTUS != nil {
-		value := *event.RTTUS
-		event.RTTUS = &value
 	}
 	return event
 }
@@ -157,7 +204,7 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 		}
 		query := `SELECT e.event_uid,s.session_uid,s.protocol,s.target,s.config_json,s.started_at,
 			COALESCE(e.request_id,''),e.direction,e.event_type,e.status,e.transport,e.connection_id,
-			e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json,p.raw_bytes
+			e.endpoint,e.leg,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json,p.event_id,p.raw_bytes
 			FROM events e JOIN sessions s ON s.id=e.session_id
 			LEFT JOIN event_payloads p ON p.event_id=e.id
 			WHERE e.event_uid IN (` + placeholders + `) ORDER BY e.event_uid`
@@ -169,10 +216,11 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 			var got UnifiedEvent
 			var rtt sql.NullInt64
 			var payloadLength int
+			var payloadEventID sql.NullInt64
 			if err := rows.Scan(
 				&got.EventUID, &got.SessionUID, &got.Protocol, &got.Target, &got.ConfigJSON, &got.StartedAt,
 				&got.RequestID, &got.Direction, &got.EventType, &got.Status, &got.Transport, &got.ConnectionID,
-				&got.Endpoint, &got.Leg, &got.CreatedAt, &rtt, &payloadLength, &got.Summary, &got.MetaJSON, &got.Payload,
+				&got.Endpoint, &got.Leg, &got.CreatedAt, &rtt, &payloadLength, &got.Summary, &got.MetaJSON, &payloadEventID, &got.Payload,
 			); err != nil {
 				rows.Close()
 				return err
@@ -180,6 +228,10 @@ func reconcileFailedBatchEventsInVolume(ctx context.Context, volumeName string, 
 			if rtt.Valid {
 				value := rtt.Int64
 				got.RTTUS = &value
+			}
+			if !payloadEventID.Valid {
+				rows.Close()
+				return fmt.Errorf("事件 %s 缺少 event_payloads 原始载荷记录", got.EventUID)
 			}
 			if payloadLength != len(got.Payload) {
 				rows.Close()
@@ -225,7 +277,9 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 		ctx = context.Background()
 	}
 
-	s.rotationMu.Lock()
+	if err := s.rotationMu.LockContext(ctx); err != nil {
+		return result, fmt.Errorf("等待失败批次恢复锁超时：%w", err)
+	}
 	defer s.rotationMu.Unlock()
 
 	// Pause new EngineStore events while recovery reconciles the full chain.
@@ -296,9 +350,13 @@ func (s *EngineStore) RecoverFailedBatchSidecar(ctx context.Context, suppliedPat
 	if err != nil {
 		return result, err
 	}
-	sidecar, err := readFailedBatchSidecar(path)
+	sidecar, err := readFailedBatchSidecarContext(ctx, path)
 	if err != nil {
 		return result, err
+	}
+	result.ChecksumVerified = sidecar.ChecksumVerified
+	if !sidecar.ChecksumVerified {
+		result.Warnings = append(result.Warnings, "该 Sidecar 为旧版 v1 格式，没有可持久验证的 SHA-256；已通过 JSON 结构和事件对账校验")
 	}
 	if sidecar.StoreUID != storeUID {
 		return result, errors.New("失败批次 sidecar 属于其他 SQLite Store，拒绝恢复")

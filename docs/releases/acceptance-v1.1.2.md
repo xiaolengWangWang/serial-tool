@@ -1,0 +1,107 @@
+# CommBox v1.1.2 正式发布验收记录
+
+- 目标版本：CommBox v1.1.2
+- VirtualCOM：保持独立版本 v0.2.3
+- SQLite：v1.6.0 / Schema v2
+- 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
+- 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
+- 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
+- 最新已验收产品代码提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
+- 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
+- PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
+- main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
+- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机；`6ed800e` 删除未实际计算的分卷 `checksum_verified` 字段并增加回归测试，不修改 SQLite Schema 或分卷格式。其余后续提交更新验收记录。PR #15 共 26 个变更文件。
+- 独立 PR Review：尚无 Review submission 或 inline review thread
+- 正式 Tag：未创建
+- GitHub Release：未发布
+
+> 本记录区分自动化验收、构建产物静态检查和现场人工验收。CI 通过不代表 GUI、真实串口或现场硬件验收通过。
+
+## 自动化验收
+
+| 工作流 | Run ID | 结果 |
+| --- | ---: | --- |
+| CommBox CI Push（Windows 2025 / Ubuntu 24.04） | 47762630444 | 通过 |
+| CommBox CI PR（Windows 2025 / Ubuntu 24.04） | 47762639068 | 通过 |
+| SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47762639065 | 通过 |
+| Build and release Push（五平台 + Race Detector） | 47762630461 | 通过 |
+| Build and release PR（Windows AMD64 构建） | 47762639062 | 通过（PR 事件下 Race 按条件跳过） |
+
+自动化回归覆盖：
+- `EngineStore.Close` 在 Recorder 超时后可再次关闭。
+- Sidecar 写入失败时保留数据库和 Lease；写入条件恢复后可重试关闭（Unix 专项测试）。
+- Sidecar 已持久化但 Lease 清理失败时，重试不会重复生成 Sidecar（Unix 专项测试）。
+- Sidecar v2 内容被篡改时 SHA-256 校验拒绝恢复。
+- Sidecar v1 仍可显式恢复，但返回 `checksum_verified=false` 并附带未验证警告。
+- Sidecar 写入上限、超限拒绝和临时文件清理；写入端和恢复端使用同一 256 MiB 上限常量。
+- 诊断 ZIP 不为 SQLite 分卷输出未计算的 SHA-256 状态；Sidecar 摘要保留实际 SHA-256 校验结果。
+- 生产 50 MiB 阈值连续切卷、跨卷查询、归档链与失败批次恢复回归。
+- Windows、Linux、macOS 全量测试；Linux Race Detector；Go Vet；SQLite 吞吐和 UID 基准。
+
+**仍未完成的自动化项：** 四种正式发布 scope（`windows`、`windows-android`、`desktop`、`all`）尚未分别通过 workflow_dispatch 实际演练。目前只完成工作流条件和 Job 依赖的代码复核，不将静态检查等同于四种 scope 的运行验收。
+
+## 发布门控审查
+
+第一轮 26 文件 Diff 审查发现 P1：Windows Build 阶段曾在最终发布门控之前创建正式 Tag。已在提交 `d0e62a10` 修复：Build 阶段仅生成候选安装包；正式 Tag 由最终 Release Job 在 Build、Race、对应 Android Job 和 `hardware_acceptance_confirmed=true` 全部满足后创建。新提交的五平台构建和 Race 已通过。
+
+第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已在 `6ed800e` 删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。`6ed800e` 对应 CommBox CI、SQLite CI、五平台构建及 Race 全部通过。
+
+已重新检查 GitHub：`main` 仍为 `c963803c68f67efc467637ed58e6bee789566b15`；`v1.1.2` Tag 和对应 GitHub Release 均不存在。PR #15 仍为 Open / Draft。GitHub Review submission 和 inline review thread 目前均为空；正式独立 Review 仍待完成。
+
+## 五平台 Actions 构建产物
+
+来源：Build and release Push Run `47762630461`，源码提交 `6ed800e`。以下为本轮重新下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
+
+| 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
+| --- | ---: | ---: | --- |
+| Windows x64 | 16034497217 | 23524818 | `0a557dbaf85606ca627e706d9d7e5a99737a1ef5421330cc00371c781b1d0190` |
+| macOS Intel | 16034796693 | 5960474 | `44d85d51f56d3c19fe701a71d52e944c6f0bb86dcf3a7be85dcfef353ace9934` |
+| macOS Apple Silicon | 16035172080 | 5501146 | `e202094e5490652bbf1f663324069523483ca3bc53077b9f63020ef5940f6804` |
+| Linux AMD64 | 16035311148 | 7939266 | `e7f60364abe68194f768a732e7d086112e6df6b4f745a98926290d5607d77fa7` |
+| Linux ARM64 | 16034542129 | 7489410 | `a3cd809f313f349826d761f56ae81106415282610a6c0d3f52a4c3e58b1` |
+
+产物内容检查：
+- Windows 完整 ZIP：7 项内部 SHA-256 全部匹配；GUI ZIP：5 项清单 SHA-256 全部匹配；两包 CRC 均通过。
+- Windows CommBox GUI / CLI 二进制为 Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`、`GOARCH=amd64`，VCS revision 与 `6ed800e` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
+- Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 二进制和 `CommBox-Manual.md`；架构分别为 x86-64 / AArch64，Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d0e62a10` 一致且工作区干净。Linux AMD64 实际执行 `-version` 返回 `1.1.2`。
+- macOS Intel / Apple Silicon DMG 均具有合法 UDIF `koly` trailer；原生 macOS Runner 已执行 DMG 验证、只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和 codesign 校验。
+- macOS 当前使用 ad-hoc 签名，未进行 Apple 公证。
+- 本轮只生成 Actions 预览产物；正式 Release 的统一 `SHA256SUMS.txt` 发布清单尚未生成，不能视为正式发布附件。
+
+## Windows 实机验收
+
+- [ ] Windows 10/11 x64 安装包解压与首次启动
+- [ ] CommBox GUI 主窗口、工作区、串口和 TCP/UDP 页面检查
+- [ ] 真实串口 TX/RX loopback
+- [ ] 断线、拔插、重连及异常恢复
+- [ ] 软件内更新 SHA256 校验、升级与失败回滚
+- [ ] SQLite 数据目录、卷轮换、数据库管理和诊断包导出
+
+## macOS 实机验收
+
+- [ ] Apple Silicon DMG 实机挂载、安装、启动与卸载
+- [ ] Intel DMG 实机挂载、安装、启动与卸载
+- [ ] GUI 工作区、首次启动和串口权限检查
+- [ ] 对应 USB/串口设备 TX/RX loopback
+- [ ] 断线与重连验证
+
+## SQLite v1.6.0 现场存储验收
+
+- [ ] 现场连续运行至少一小时，跨越多个 50 MiB 分卷
+- [ ] 现场切卷期间写入无丢失、无重复
+- [ ] 现场跨卷查询按时间顺序返回完整数据
+- [ ] 现场 gzip 归档解压与 SHA256 清单校验
+- [ ] 真实失败批次 Sidecar 人工恢复演练，核对已提交跳过、缺失事件补入和原文件保留
+- [ ] 诊断包真实数据脱敏检查，不包含原始载荷、密码、AI 凭据或数据库文件
+- [ ] 诊断包完整性验证与恢复演练
+- [ ] 旧版不兼容数据库保持原样，不自动迁移、覆盖或删除
+- [ ] 参考硬件性能复测
+
+## 正式发布控制
+
+- [ ] 独立代码审查完成
+- [ ] 必需的 Windows / macOS GUI、真实串口和现场存储验收证据归档
+- [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
+- [ ] 发布负责人确认全部必需验收项
+
+当前分支名带有 `-audit-fixes` 后缀，不符合正式发布工作流要求的精确分支名 `release/commbox-v1.1.2`。PR #15 仍保持 Draft，尚未合并；本阶段不创建正式 Tag、不发布 GitHub Release。只有全部必需人工验收完成并获得发布授权后，才从已验收 main 创建正式发布分支，并同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。

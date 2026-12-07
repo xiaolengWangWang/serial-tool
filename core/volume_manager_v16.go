@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -115,15 +116,71 @@ func archiveSealedVolume(ctx context.Context, dir, source string) error {
 		return err
 	}
 	defer lock.Close()
-	archiveDir:=filepath.Join(dir,"archives")
-	archivePath:=filepath.Join(archiveDir,filepath.Base(source)+".gz")
-	if _, err := os.Stat(archivePath + ".manifest.json"); err == nil {
-		_, err := os.Stat(archivePath)
-		return err
-	} else if !os.IsNotExist(err) {
-		return err
+	archiveDir := filepath.Join(dir, "archives")
+	archivePath := filepath.Join(archiveDir, filepath.Base(source)+".gz")
+	manifestPath := archivePath + ".manifest.json"
+	manifestInfo, manifestErr := os.Lstat(manifestPath)
+	archiveInfo, archiveErr := os.Lstat(archivePath)
+	if manifestErr == nil {
+		if !manifestInfo.Mode().IsRegular() {
+			return errors.New("归档清单必须是普通文件")
+		}
+		if archiveErr != nil {
+			return fmt.Errorf("归档清单存在但 gzip 文件不可用：%w", archiveErr)
+		}
+		if !archiveInfo.Mode().IsRegular() || archiveInfo.Size() <= 0 {
+			return errors.New("gzip 归档必须是非空普通文件")
+		}
+		manifestBytes, err := readBoundedRegularFile(manifestPath, 1<<20)
+		if err != nil {
+			return fmt.Errorf("读取归档清单失败：%w", err)
+		}
+		var manifest ArchiveManifest
+		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+			return fmt.Errorf("归档清单 JSON 无效：%w", err)
+		}
+		volume, err := readUnifiedVolumeMetadata(ctx, source)
+		if err != nil {
+			return fmt.Errorf("读取归档源分卷元数据失败：%w", err)
+		}
+		sourceInfo, err := os.Stat(source)
+		if err != nil {
+			return fmt.Errorf("读取归档源文件信息失败：%w", err)
+		}
+		overhead := sourceInfo.Size() / 100
+		if overhead < maxArchiveRestoreOverhead {
+			overhead = maxArchiveRestoreOverhead
+		}
+		maxArchiveBytes := maxInt64Value
+		if sourceInfo.Size() <= maxInt64Value-overhead {
+			maxArchiveBytes = sourceInfo.Size() + overhead
+		}
+		if archiveInfo.Size() > maxArchiveBytes {
+			return fmt.Errorf("gzip 归档超过大小上限 %d 字节", maxArchiveBytes)
+		}
+		if (volume.meta.State != "SEALED" && volume.meta.State != "ARCHIVED") ||
+			manifest.FormatVersion != 2 || manifest.Compression != "gzip" ||
+			manifest.SchemaVersion != UnifiedSchemaVersion ||
+			manifest.StoreUID != volume.meta.StoreUID || manifest.VolumeID != volume.meta.VolumeID ||
+			manifest.VolumeSequence != volume.meta.Sequence || manifest.SourceBytes <= 0 ||
+			manifest.SourceBytes != sourceInfo.Size() ||
+			!isSHA256Hex(manifest.SourceSHA256) || !isSHA256Hex(manifest.ArchiveSHA256) || manifest.CreatedAt <= 0 {
+			return errors.New("归档清单与源分卷元数据不一致或字段无效")
+		}
+		// Full gzip/hash verification is performed during restore. Avoid
+		// rereading every historical 50 MiB volume on each background retry.
+		return nil
 	}
-	_, err = archiveSQLiteVolume(ctx, source, archivePath, true)
+	if !os.IsNotExist(manifestErr) {
+		return manifestErr
+	}
+	if archiveErr == nil && !archiveInfo.Mode().IsRegular() {
+		return errors.New("gzip 归档必须是普通文件")
+	}
+	if archiveErr != nil && !os.IsNotExist(archiveErr) {
+		return archiveErr
+	}
+	_, err = archiveSQLiteVolume(ctx, source, archivePath, archiveErr == nil)
 	return err
 }
 
@@ -351,11 +408,15 @@ func (s *EngineStore) rotationLoop() {
 				}
 			}
 			if !time.Now().Before(archiveRetryAt) {
-				s.rotationMu.Lock()
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-				err := archivePendingSealedVolumes(ctx, s.dir)
-				cancel()
-				s.rotationMu.Unlock()
+				lockCtx, cancelLock := context.WithTimeout(context.Background(), 10*time.Second)
+				err := s.rotationMu.LockContext(lockCtx)
+				cancelLock()
+				if err == nil {
+					archiveCtx, cancelArchive := context.WithTimeout(context.Background(), 2*time.Minute)
+					err = archivePendingSealedVolumes(archiveCtx, s.dir)
+					cancelArchive()
+					s.rotationMu.Unlock()
+				}
 				s.mu.Lock()
 				if err != nil {
 					s.lastRotationError = fmt.Errorf("分卷归档重试失败：%w", err)
@@ -377,11 +438,21 @@ func (s *EngineStore) rotateIfNeeded(ctx context.Context, force bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.rotationMu.Lock()
+	// Bound background rotation's wait for a diagnostic/recovery operation.
+	// A caller deadline, when earlier, remains authoritative.
+	lockCtx, cancelLock := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelLock()
+	if err := s.rotationMu.LockContext(lockCtx); err != nil {
+		return err
+	}
 	defer s.rotationMu.Unlock()
 	// Compression runs outside the mutation lock. Already queued events stay
 	// with the recorder and follow the active volume at the batch boundary.
-	switchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// A production-sized 50 MiB SQLite volume can take longer than a short
+	// interactive lock timeout to finish checkpointing and release the
+	// directory mutation lock, especially on Windows. Keep the rollover
+	// bounded, but allow the full storage operation to complete.
+	switchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	oldPath, err := s.switchVolume(switchCtx, force)
 	cancel()
 	if err != nil || oldPath == "" {
@@ -496,7 +567,7 @@ func publishUnifiedVolume(ctx context.Context, path string, identity recorder.Vo
 	if err := removeClosedSQLiteSidecars(pending); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(pending, path); err != nil {
+	if err := publishFileNoReplace(pending, path); err != nil {
 		return nil, fmt.Errorf("发布新分卷失败：%w", err)
 	}
 	return OpenUnifiedDB(ctx, path)
