@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -84,32 +83,23 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 	rels := make([]string, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	var total uint64
-	for i, f := range entries {
-		if strings.HasSuffix(f.Name, "/") {
-			continue
+	// Full and GUI-only Windows packages are both flat. Do not allow the
+	// package to replace a workspace, custom driver or arbitrary user file.
+	allowed:=map[string]bool{
+		"CommBox.exe":true,"CommBox-CLI.exe":true,"VirtualCOM-GUI.exe":true,"VirtualCOM.exe":true,
+		"README-Windows.txt":true,"VirtualCOM使用说明.md":true,"CommBox使用手册.md":true,
+		"SHA256SUMS.txt":true,"PACKAGE-GUI.txt":true,
+	}
+	for i,f:=range entries{
+		if !allowed[f.Name] || !f.Mode().IsRegular() || !filepath.IsLocal(f.Name){
+			return nil,fmt.Errorf("安装包包含不允许的文件: %s",f.Name)
 		}
-		clean := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
-		if path.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
-			return nil, fmt.Errorf("安装包里的路径不安全: %s", f.Name)
-		}
-		if !f.Mode().IsRegular() || f.UncompressedSize64 > maxUpdateArchiveUncompressed-total {
-			return nil, errors.New("安装包文件类型或解压大小不安全")
-		}
-		total += f.UncompressedSize64
-		key := strings.ToLower(clean)
-		if _, ok := seen[key]; ok {
-			return nil, errors.New("安装包包含重复文件")
-		}
-		seen[key] = struct{}{}
-		rel := filepath.FromSlash(clean)
-		if !filepath.IsLocal(rel) { return nil,errors.New("安装包路径不是本地相对路径") }
-		for _, part := range strings.Split(clean,"/") {
-			lower:=strings.ToLower(part)
-			if strings.HasPrefix(lower,".commbox-update-") || strings.HasSuffix(lower,updateOldSuffix) || strings.HasSuffix(part,".") || strings.HasSuffix(part," ") || strings.ContainsRune(part,0) {
-				return nil,fmt.Errorf("安装包包含保留路径: %s",f.Name)
-			}
-		}
-		rels[i] = rel
+		if f.UncompressedSize64>maxUpdateArchiveUncompressed-total{return nil,errors.New("安装包解压大小超出限制")}
+		total+=f.UncompressedSize64
+		key:=strings.ToLower(f.Name)
+		if _,ok:=seen[key];ok{return nil,errors.New("安装包包含重复文件")}
+		seen[key]=struct{}{}
+		rels[i]=f.Name
 	}
 	return rels, nil
 }
