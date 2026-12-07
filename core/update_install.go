@@ -101,7 +101,15 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 			return nil, errors.New("安装包包含重复文件")
 		}
 		seen[key] = struct{}{}
-		rels[i] = filepath.FromSlash(clean)
+		rel := filepath.FromSlash(clean)
+		if !filepath.IsLocal(rel) { return nil,errors.New("安装包路径不是本地相对路径") }
+		for _, part := range strings.Split(clean,"/") {
+			lower:=strings.ToLower(part)
+			if strings.HasPrefix(lower,".commbox-update-") || strings.HasSuffix(lower,updateOldSuffix) || strings.HasSuffix(part,".") || strings.HasSuffix(part," ") || strings.ContainsRune(part,0) {
+				return nil,fmt.Errorf("安装包包含保留路径: %s",f.Name)
+			}
+		}
+		rels[i] = rel
 	}
 	return rels, nil
 }
@@ -182,12 +190,14 @@ func installZip(pkg, dir string) (string, error) {
 		}
 		if err := os.MkdirAll(filepath.Dir(target),0o755); err != nil { return "", rollback(err) }
 		m := moved{target:target}
+		// Even if the live target is absent, an existing backup is evidence
+		// of an interrupted install. Do not conceal it with a new version.
+		if _, err := os.Lstat(target+updateOldSuffix); err == nil {
+			return "",rollback(fmt.Errorf("存在待恢复备份: %s",target+updateOldSuffix))
+		} else if !os.IsNotExist(err) { return "",rollback(err) }
 		if info, err := os.Lstat(target); err == nil {
 			if !info.Mode().IsRegular() { return "", rollback(fmt.Errorf("安装目标不是普通文件: %s",rel)) }
 			m.old = target+updateOldSuffix
-			if _, err := os.Lstat(m.old); err == nil {
-				return "", rollback(fmt.Errorf("已有恢复备份，拒绝覆盖: %s", m.old))
-			} else if !os.IsNotExist(err) { return "", rollback(err) }
 			if err := os.Rename(target,m.old); err != nil { return "", rollback(err) }
 		} else if !os.IsNotExist(err) { return "", rollback(err) }
 		done = append(done,m)

@@ -219,3 +219,19 @@ func TestAuditInstallLockAndRecoveryBackup(t *testing.T) {
 	if got:=readFile(t,filepath.Join(dir,"CommBox.exe.old"));got!="earlier"{t.Fatal("backup changed")}
 	if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="old"{t.Fatal("program changed")}
 }
+
+func TestAuditRejectReservedPathsAndMissingTargetRecovery(t *testing.T) {
+	for _,name:=range []string{updateLockName+"/x",updateOldList,"CommBox.exe.old","file.","file "} {
+		dir:=t.TempDir()
+		writeFiles(t,dir,map[string]string{"CommBox.exe":"original"})
+		pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"},{name,"unsafe"}})
+		if _,err:=installZip(pkg,dir);err==nil{t.Fatalf("accepted reserved path %q",name)}
+		if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="original"{t.Fatal("program changed")}
+	}
+	dir:=t.TempDir()
+	writeFiles(t,dir,map[string]string{"CommBox.exe.old":"recover me"})
+	pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"}})
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("interrupted installation was concealed")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe.old"));got!="recover me"{t.Fatal("backup changed")}
+	if _,err:=os.Stat(filepath.Join(dir,"CommBox.exe"));!os.IsNotExist(err){t.Fatal("unexpected program replacement")}
+}
