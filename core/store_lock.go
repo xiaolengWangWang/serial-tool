@@ -32,6 +32,9 @@ func tryStoreLock(path string) (*os.File, error) {
 }
 
 func lockStoreFile(ctx context.Context, dir, name string) (*os.File, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	path := filepath.Join(dir, name)
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -40,6 +43,10 @@ func lockStoreFile(ctx context.Context, dir, name string) (*os.File, error) {
 		if !errors.Is(err, errStoreLockBusy) {
 			if err != nil {
 				return nil, fmt.Errorf("锁定 %s：%w", name, err)
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				closeErr := lock.Close()
+				return nil, fmt.Errorf("等待 %s：%w", name, errors.Join(ctxErr, closeErr))
 			}
 			return lock, nil
 		}
