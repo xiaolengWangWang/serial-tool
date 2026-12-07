@@ -9,7 +9,7 @@
 - PR #15 Squash 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`（2026-12-07 07:11:55 UTC）
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Closed / Merged；64 个开发提交以一个 Squash commit 合入，26 个变更文件
 - main 当前 HEAD：`5425709bc4a5667bdbce6bd34e82316af1479a4c`
-- 正式候选分支：`release/commbox-v1.1.2`（从 main 同步，专用于候选构建；不代表 Tag/Release 授权）
+- 正式候选分支：`release/commbox-v1.1.2`，当前候选构建提交 `c939dd63a5cb443b6d1d12e9e1474bb08e3348b2`（以 main 合并提交为第一父提交，仅增加验收记录同步）
 - PR #15 合并前未收到独立 Review submission 或 inline review thread；独立代码审查仍列为正式发布前待办
 - 正式 Tag：未创建
 - GitHub Release：未发布
@@ -26,6 +26,8 @@
 | Build and release Push（五平台 + Race Detector） | 47762630461 | 通过 |
 | Build and release PR（Windows AMD64 构建） | 47762639062 | 通过（PR 事件下 Race 按条件跳过） |
 | CommBox CI main 合并后（Windows 2025 / Ubuntu 24.04） | 47769883124 | 通过 |
+| CommBox CI release 分支 Push（Windows 2025 / Ubuntu 24.04） | 47770970956 | 通过 |
+| Build and release release 分支 Push（五平台 + Race） | 47770970981 | 通过；Android / Release 按 push 事件安全跳过 |
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -50,23 +52,23 @@
 
 ## 五平台 Actions 构建产物
 
-来源：Build and release Push Run `47762630461`，源码提交 `6ed800e`（合并前的预览构建，非正式 Release）。以下为该轮下载核验的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 一致，且全部通过 ZIP CRC 检查。正式候选分支同步 main 后会重新执行五平台构建，新的 Artifact 结果应作为发布候选证据。
+来源：Build and release Push Run `47770970981`，源码提交 `c939dd63a5cb443b6d1d12e9e1474bb08e3348b2`。这是同步 main 后的正式候选分支构建，不是 GitHub Release。五个平台 Artifact ZIP 均已下载；外层 SHA-256 与 GitHub Artifact digest 一致，ZIP CRC 全部通过。
 
 | 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
 | --- | ---: | ---: | --- |
-| Windows x64 | 16034497217 | 23524818 | `0a557dbaf85606ca627e706d9d7e5a99737a1ef5421330cc00371c781b1d0190` |
-| macOS Intel | 16034796693 | 5960474 | `44d85d51f56d3c19fe701a71d52e944c6f0bb86dcf3a7be85dcfef353ace9934` |
-| macOS Apple Silicon | 16035172080 | 5501146 | `e202094e5490652bbf1f663324069523483ca3bc53077b9f63020ef5940f6804` |
-| Linux AMD64 | 16035311148 | 7939266 | `e7f60364abe68194f768a732e7d086112e6df6b4f745a98926290d5607d77fa7` |
-| Linux ARM64 | 16034542129 | 7489410 | `a3cd809f313f349826d761f56ae81106415282610a6c0d3f52a4c3e58b1` |
+| Windows x64 | 16037614151 | 23524761 | `63ccd3edd0665ac2159ca9909bdcb6cafa50f8026b4b60156aefac957fb23db0` |
+| macOS Intel | 16038875426 | 5957419 | `f128b9074a06367d5175d2d53a38b30578599213e9042ba3b5c402be3c26f2db` |
+| macOS Apple Silicon | 16038079138 | 5501139 | `c57b079f05d5e0de3ac4b362af0cf963192898dcfaccc8f6cf540caa33fc107d` |
+| Linux AMD64 | 16037833178 | 7939275 | `93fe606b86613f034638e75e87ee6cc3749b650c2d7523bb0e57df169d364a8d` |
+| Linux ARM64 | 16037308659 | 7489453 | `585285e42c11e70bf5f4901eb58458d5a9d3783437eab2a65e74aa4049714458` |
 
 产物内容检查：
-- Windows 完整 ZIP：7 项内部 SHA-256 全部匹配；GUI ZIP：5 项清单 SHA-256 全部匹配；两包 CRC 均通过。
-- Windows CommBox GUI / CLI 二进制为 Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`、`GOARCH=amd64`，VCS revision 与 `6ed800e` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
-- Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 二进制和 `CommBox-Manual.md`；架构分别为 x86-64 / AArch64，Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d0e62a10` 一致且工作区干净。Linux AMD64 实际执行 `-version` 返回 `1.1.2`。
+- Windows 完整 ZIP 与 GUI ZIP 均通过 CRC；完整包 7 项、GUI 包 5 项 SHA-256 全部匹配。CommBox GUI / CLI 为 PE x64（machine `0x8664`），Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `c939dd6` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 继续使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
+- Linux AMD64 / ARM64 tar.gz 均包含对应架构 ELF 与 `CommBox-Manual.md`；ELF machine 分别为 62（x86-64）和 183（AArch64），Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `c939dd6` 一致且 `vcs.modified=false`。
 - macOS Intel / Apple Silicon DMG 均具有合法 UDIF `koly` trailer；原生 macOS Runner 已执行 DMG 验证、只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和 codesign 校验。
 - macOS 当前使用 ad-hoc 签名，未进行 Apple 公证。
 - 本轮只生成 Actions 预览产物；正式 Release 的统一 `SHA256SUMS.txt` 发布清单尚未生成，不能视为正式发布附件。
+- Run `47770970981` 的 `race` 和五个平台 build 全部成功；Android Job 因 Push 事件未触发，Release Job 按发布门控条件跳过。
 
 ## Windows 实机验收
 
@@ -104,4 +106,4 @@
 - [ ] 四种发布 scope 的 workflow_dispatch 门控演练完成
 - [ ] 发布负责人确认全部必需验收项
 
-PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。
+PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已存在，现将其同步到合并后的 main 并更新本验收记录；该分支 push 只触发构建与 Race 验证，不会创建 Tag 或 Release。正式发布仍须完成四种 scope 演练、独立代码审查及全部必需现场验收，并由发布负责人明确授权；最终发布工作流还必须同时满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。文档状态同步 PR #16 当前保持 Draft，待其 CI 和审查完成后再决定是否合并。
