@@ -147,6 +147,17 @@ func archiveSealedVolume(ctx context.Context, dir, source string) error {
 		if err != nil {
 			return fmt.Errorf("读取归档源文件信息失败：%w", err)
 		}
+		overhead := sourceInfo.Size() / 100
+		if overhead < maxArchiveRestoreOverhead {
+			overhead = maxArchiveRestoreOverhead
+		}
+		maxArchiveBytes := maxInt64Value
+		if sourceInfo.Size() <= maxInt64Value-overhead {
+			maxArchiveBytes = sourceInfo.Size() + overhead
+		}
+		if archiveInfo.Size() > maxArchiveBytes {
+			return fmt.Errorf("gzip 归档超过大小上限 %d 字节", maxArchiveBytes)
+		}
 		if (volume.meta.State != "SEALED" && volume.meta.State != "ARCHIVED") ||
 			manifest.FormatVersion != 2 || manifest.Compression != "gzip" ||
 			manifest.SchemaVersion != UnifiedSchemaVersion ||
