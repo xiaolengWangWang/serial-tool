@@ -2259,6 +2259,7 @@ static NSString *humanBytes(long long n) {
     NSString *role = _role.titleOfSelectedItem ?: @"";
     _connecting = YES;
     _closedWhileConnecting = NO;
+    _closedWhileConnectingEpoch = 0;
     _connect.enabled = NO; _connect.title = @"连接中…"; _mode.enabled = NO;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char *err;
@@ -2276,6 +2277,8 @@ static NSString *humanBytes(long long n) {
             _connecting = NO;
             _connect.enabled = YES;
             if (message.length) {
+                _closedWhileConnecting = NO;
+                _closedWhileConnectingEpoch = 0;
                 _mode.enabled = YES;
                 [self modeChanged:nil]; // 恢复按钮标题与控件状态
                 [self refreshStats:nil];

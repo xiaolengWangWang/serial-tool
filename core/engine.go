@@ -677,8 +677,8 @@ func serialMode(cfg Config) *serial.Mode {
 }
 
 func (e *Engine) Disconnect() {
-	previous := ConnState(atomic.SwapInt32(&e.state, int32(StateDisconnected)))
 	e.Lock()
+	previous := ConnState(atomic.SwapInt32(&e.state, int32(StateDisconnected)))
 	sessionKey := fmt.Sprintf("%s-%d", e.idPrefix, e.epoch)
 	e.epoch++
 	stop := e.reconnectStop

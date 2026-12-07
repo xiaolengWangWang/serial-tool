@@ -369,6 +369,7 @@ func TestPassiveCloseThenUIDisconnectIsNotReportedAsUser(t *testing.T) {
 	if err := engine.Connect(Config{Mode: ModeTCPClient, Address: listener.Addr().String()}); err != nil {
 		t.Fatal(err)
 	}
+	sessionUID := engine.store.CurrentSessionUID()
 	conn, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
@@ -380,6 +381,19 @@ func TestPassiveCloseThenUIDisconnectIsNotReportedAsUser(t *testing.T) {
 		t.Fatal("onClosed not called")
 	}
 	sink.wait(t, "服务端断开")
+	waitEngineRecorderIdle(t, engine)
+	db, err := sql.Open("sqlite", engine.store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var endedAt sql.NullInt64
+	if err := db.QueryRow("SELECT ended_at FROM sessions WHERE session_uid=?", sessionUID).Scan(&endedAt); err != nil {
+		t.Fatal(err)
+	}
+	if !endedAt.Valid || endedAt.Int64 <= 0 {
+		t.Fatalf("passive close left session %s OPEN: ended_at=%v", sessionUID, endedAt)
+	}
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, line := range sink.lines {
@@ -441,7 +455,6 @@ func TestDisconnectSummaryCountsOnlyThisSession(t *testing.T) {
 	}
 }
 
-
 func TestDisconnectEndsSessionWhenAlreadyDisconnected(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -481,7 +494,6 @@ func TestDisconnectEndsSessionWhenAlreadyDisconnected(t *testing.T) {
 		t.Fatalf("session %s remained OPEN after Disconnect from StateDisconnected: ended_at=%v", sessionUID, endedAt)
 	}
 }
-
 
 func assertSessionRemainsOpen(t *testing.T, engine *Engine, sessionUID string) {
 	t.Helper()
