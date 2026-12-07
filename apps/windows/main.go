@@ -455,6 +455,7 @@ func (a *application) toggleConnection() {
 			if closedEpoch := a.closedWhileConnectingEpoch; closedEpoch != 0 {
 				a.closedWhileConnectingEpoch = 0
 				if a.engine.IsCurrentDisconnectedEpoch(closedEpoch) {
+					a.engine.Disconnect()
 					a.connected = false
 					a.mode.SetEnabled(true)
 					a.serialGroup.SetEnabled(true)
@@ -466,6 +467,9 @@ func (a *application) toggleConnection() {
 				}
 			}
 			if a.engine.Stats().State != core.StateConnected {
+				if a.engine.Stats().State == core.StateDisconnected {
+					a.engine.Disconnect()
+				}
 				a.connected = false
 				a.mode.SetEnabled(true)
 				a.serialGroup.SetEnabled(true)
