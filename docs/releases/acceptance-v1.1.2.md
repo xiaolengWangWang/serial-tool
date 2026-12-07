@@ -155,3 +155,40 @@ PR #15 已合并 main。正式候选分支 `release/commbox-v1.1.2` 已基于合
 - PR #24 合并后 CommBox CI Run `47810780803` 的 Windows / Ubuntu 均通过。候选 Build and release Run `47810780705` 的 Windows x64、macOS Intel、Linux AMD64 / ARM64 和 Linux Race 已通过；macOS Apple Silicon Job `146600306156` 仍排队。
 - 正式候选分支当前源码基线为 `9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`。当前四个平台 Artifact 与该提交一致；macOS Apple Silicon 尚未取得终态产物。
 - 正式 Tag `v1.1.2` 未创建，GitHub Release 未发布。Windows / macOS 实机 GUI、真实串口 loopback、现场小时级存储压力、人工 Sidecar 恢复演练、四种 workflow_dispatch scope 演练和发布负责人正式验收仍未完成；CI 通过不替代这些验收。
+
+
+## 2026-12-07 最新候选复验记录（提交 9d6ac76）
+
+本节为最新状态，取代本文较早候选分支、旧 Artifact 和旧 CI Run 的“最新状态”表述。
+
+### PR #23 / PR #24
+
+- PR [#23](https://github.com/xiaolengWangWang/serial-tool/pull/23) 已合并 main，提交 `d9a12ca4ef2de0cd7df2dacfeab4d9f68a37e402`。修复 Windows TCP 自动重连期间 UI 错误清除连接状态的问题，并新增状态回归测试。
+- SQLite 管理卷发布仅允许硬链接原子发布；硬链接不可用时 fail closed，不复制到最终 `.sqlite3` 文件名。诊断 ZIP 的 `O_EXCL` 独占复制回退单独隔离；新增管理卷原子发布回归测试。
+- PR #23 的 Windows / Ubuntu 完整 CI、SQLite Windows / macOS / Linux Race / Throughput、Windows 构建及独立 Codex 代码审查均通过；审查无新增发现。PR #19 对应的两条 P2 review thread 已回复并解决。
+- PR [#24](https://github.com/xiaolengWangWang/serial-tool/pull/24) 已将 main 同步到 `release/commbox-v1.1.2`，合并提交及当前候选源码基线：`9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`。
+- PR #24 合并后 CommBox CI Run [`47810780803`](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47810780803) 的 Windows / Ubuntu 均通过。候选 Build and release Run [`47810780705`](https://github.com/xiaolengWangWang/serial-tool/actions/runs/47810780705) 已取得成功终态，五个平台构建及 Linux Race Detector 全部通过；正式 Release Job 按门控条件跳过。
+
+### 最新五平台候选 Artifact
+
+五个 Artifact 均来自 Run `47810780705`，源码提交均为 `9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`。五个外层 ZIP 均已下载；本地计算的 SHA-256 与 GitHub Artifact Digest 完全一致，ZIP CRC 全部通过。
+
+| 平台 | Artifact ID | 大小（bytes） | SHA-256 |
+| --- | ---: | ---: | --- |
+| Windows x64 | 16056630318 | 23530118 | `781bda5f0f449212a50f400f99165a1ceead37d83a67e707b93b82d6c054eeec` |
+| macOS Intel | 16055448757 | 5959677 | `62f1e27ffaa72d9974580d9e97948bcd5b466396fb85bf8735f7246b64601a72` |
+| macOS Apple Silicon | 16057335536 | 5503188 | `d71501e53a3dfef3b4f1e000b4e5f48502d57ebe2599ce28897029dd12077d31` |
+| Linux AMD64 | 16055676258 | 7940287 | `05ebb486ca074d520f787831d327115012c0a5f4f28aa7d86353816489ed5fac` |
+| Linux ARM64 | 16055373639 | 7488931 | `75d13b07569fdfa36acfa4541172e5dd7dd91bb51624c83156b851d73043a46d` |
+
+- Windows 外层 ZIP 可正常解压，内部完整包和 GUI 包均存在。
+- Linux AMD64 / ARM64 外层 ZIP 可正常解压，均包含对应架构 tar.gz、独立二进制和手册。
+- macOS Intel / Apple Silicon 外层 ZIP 可正常解压，分别包含对应 DMG；两种 DMG 均由原生 macOS Runner 完成镜像验证、只读挂载、App 内容和版本检查及 codesign 检查。
+- 本轮已重新核验五个外层 ZIP 的 SHA-256 与 CRC；本轮尚未重新逐项复算 Windows 内层 7/5 项 SHA256SUMS 或重新运行 Linux ELF 元数据检查。旧候选的内层检查不能替代对本候选的逐文件检查。
+- macOS 仍为 ad-hoc 签名，尚未 Apple 公证。候选附件不是正式 GitHub Release；统一跨平台 `SHA256SUMS.txt` 尚未生成。
+
+### 正式发布状态与未完成门槛
+
+- 正式 Tag `v1.1.2`：未创建；GitHub Release：未发布。
+- 尚未完成：Windows / macOS 实机 GUI、真实串口 TX/RX loopback、现场小时级存储压力、人工 Sidecar 恢复演练、诊断包现场脱敏检查、四种 workflow_dispatch scope（`windows`、`windows-android`、`desktop`、`all`）实际演练、独立发布审查批准。
+- CI 和候选包静态检查不能代替现场验收。正式发布须由发布负责人明确授权，并满足 `publish=true` 与 `hardware_acceptance_confirmed=true` 门控。

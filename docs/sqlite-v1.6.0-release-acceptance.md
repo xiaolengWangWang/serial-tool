@@ -5,20 +5,15 @@
 ## 当前发布状态（2026-12-07）
 
 - 仓库：`xiaolengWangWang/serial-tool`
-- CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（保持独立版本）
-- SQLite：`v1.6.0 / Schema v2`
-- PR #15 产品代码已合并 main；PR #19 首轮 P2 修复合并提交：`2ac2843206278d9945347d6326fd1a2a5af75c5d`。
-- PR #23 后续 P2 修复合并提交：`d9a12ca4ef2de0cd7df2dacfeab4d9f68a37e402`。
-- PR #16 / #17 / #20 验收文档已合并 main；PR #24 已将最新 main 同步至正式候选分支 `release/commbox-v1.1.2`，候选分支合并提交：`9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`。
-- PR #23 P2 修复：Windows UI 保留 TCP 自动重连会话的有效、可断开状态；SQLite 管理卷仅通过硬链接原子发布，硬链接不可用时拒绝非原子复制；诊断 ZIP 的 `O_EXCL` 回退与管理卷发布逻辑隔离。
-- PR #23 CI：CommBox Windows / Ubuntu、SQLite Windows / macOS / Linux Race / Throughput、Windows 构建和 Codex 独立代码复核均通过；PR #19 / #23 四条 P2 审查线程均已回复并解决。
-- PR #24 合并后 CommBox CI Run `47810780803`：Windows 2025、Ubuntu 24.04 均通过。
-- PR #24 候选 Build and release Run `47810780705`：Windows x64、macOS Intel、Linux AMD64、Linux ARM64 和 Linux Race Detector 已通过；macOS Apple Silicon Job `146600306156` 仍排队，不能标记为五平台构建全部完成。
-- 当前四个平台 Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact Digest 一致、ZIP CRC 全部通过；Windows 完整包 7 项 / GUI 包 5 项 SHA-256 全部匹配，PE 架构为 x64；Linux AMD64 / ARM64 ELF 架构和 VCS revision `9d6ac76ddf9e` 已核对；macOS Intel DMG 通过原生 Runner 的挂载、版本和 codesign 检查。Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
-- macOS 使用 ad-hoc 签名，尚未进行 Apple 公证。
-- 四种正式发布 scope（`windows`、`windows-android`、`desktop`、`all`）尚未分别完成 workflow_dispatch 实际演练；Windows / macOS GUI 实机、真实串口 loopback、小时级现场存储压力、人工 Sidecar 恢复和发布负责人验收仍待完成。
-- `v1.1.2` Tag：未创建；GitHub Release：未发布。当前四个平台产物是 Actions 候选附件，不是正式 Release。
-- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；只有全部自动化和人工验收门槛通过，并由发布负责人明确授权，才可运行正式发布门控。最终发布必须满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。
+- CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（独立版本）；SQLite：`v1.6.0 / Schema v2`
+- PR #23 两项 P2 修复已合并 main：`d9a12ca4ef2de0cd7df2dacfeab4d9f68a37e402`。Windows TCP 重连 UI 将 `StateReconnecting` 视为仍有效、可主动断开的会话；SQLite 管理卷只允许硬链接原子发布，诊断 ZIP 独占复制回退单独隔离。
+- PR #24 已将 main 同步至正式候选分支 `release/commbox-v1.1.2`；候选合并提交：`9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`。
+- PR #24 合并后 CommBox CI Run `47810780803`：Windows 2025 / Ubuntu 24.04 通过。
+- 候选分支 Build and release Run `47810780705`：Windows x64、macOS Intel、macOS Apple Silicon、Linux AMD64、Linux ARM64 五个平台构建及 Linux Race Detector 全部通过；正式 Release Job 按门控条件跳过。
+- 五个平台最新 Artifact ZIP 均已下载；本地 SHA-256 与 GitHub Artifact Digest 一致，ZIP CRC 全部通过。Artifact ID 和摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
+- macOS ad-hoc 签名；尚未 Apple 公证。候选附件不等同于正式 Release。
+- 四种正式发布 scope 实际演练、Windows / macOS 实机 GUI、真实串口 loopback、小时级现场存储压力、人工 Sidecar 恢复、诊断包脱敏检查和独立发布审查仍待完成。
+- `v1.1.2` Tag 未创建；GitHub Release 未发布。正式发布须完成全部必需验收并由发布负责人明确授权；工作流最终门控必须满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。
 
 ## 历史实施与性能快照
 
