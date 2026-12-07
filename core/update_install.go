@@ -109,7 +109,22 @@ func validateUpdateArchive(entries []*zip.File) ([]string, error) {
 // installZip 把 zip 里的文件装进 dir。Windows 不能覆盖正在运行的 exe,但可以改名:
 // 旧文件改名为 *.old,新文件放到原位置,任何一步失败都把已改名的文件改回来。
 // 用户数据在 %APPDATA%\CommBox,不在程序目录,不受影响。
+// A directory reservation is atomic across processes. After a crash it is
+// intentionally left in place; an operator must verify recovery before removal.
+const updateLockName = ".commbox-update-lock"
+
+func acquireUpdateInstallLock(dir string) (func(), error) {
+	lock := filepath.Join(dir, updateLockName)
+	if err := os.Mkdir(lock, 0700); err != nil {
+		return nil, fmt.Errorf("更新目录被占用或存在待恢复锁 %s: %w", lock, err)
+	}
+	return func(){ _ = os.Remove(lock) }, nil
+}
+
 func installZip(pkg, dir string) (string, error) {
+	release, err := acquireUpdateInstallLock(dir)
+	if err != nil { return "", err }
+	defer release()
 	z, err := zip.OpenReader(pkg)
 	if err != nil {
 		return "", fmt.Errorf("安装包不是有效的 zip: %w", err)
@@ -120,9 +135,8 @@ func installZip(pkg, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stage := filepath.Join(dir, updateStageDir)
-	if err := os.RemoveAll(stage); err != nil { return "", err }
-	if err := os.Mkdir(stage, 0o755); err != nil {
+	stage, err := os.MkdirTemp(dir, updateStageDir+"-")
+	if err != nil {
 		return "", fmt.Errorf("程序目录不能写入(%w),请下载安装包后手动解压覆盖", err)
 	}
 	defer os.RemoveAll(stage)
@@ -171,7 +185,9 @@ func installZip(pkg, dir string) (string, error) {
 		if info, err := os.Lstat(target); err == nil {
 			if !info.Mode().IsRegular() { return "", rollback(fmt.Errorf("安装目标不是普通文件: %s",rel)) }
 			m.old = target+updateOldSuffix
-			if err := os.Remove(m.old); err != nil && !os.IsNotExist(err) { return "", rollback(err) }
+			if _, err := os.Lstat(m.old); err == nil {
+				return "", rollback(fmt.Errorf("已有恢复备份，拒绝覆盖: %s", m.old))
+			} else if !os.IsNotExist(err) { return "", rollback(err) }
 			if err := os.Rename(target,m.old); err != nil { return "", rollback(err) }
 		} else if !os.IsNotExist(err) { return "", rollback(err) }
 		done = append(done,m)
@@ -243,17 +259,24 @@ func CleanupUpdate() {
 		return
 	}
 	cleanupUpdateDir(dir)
-	os.RemoveAll(UpdateCacheDir())
+	// Downloads can belong to a different running instance; never purge them here.
 }
 
 func cleanupUpdateDir(dir string) {
-	os.RemoveAll(filepath.Join(dir, updateStageDir))
+	release, err := acquireUpdateInstallLock(dir)
+	if err != nil { return }
+	defer release()
+	// Do not delete a crashed install's stage; retain it for manual recovery.
 	list := filepath.Join(dir, updateOldList)
 	var left []string
 	for _, name := range readOldFiles(list) {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			left = append(left, name)
-		}
+		backup := filepath.Join(dir,name)
+		info, err := os.Lstat(backup)
+		if os.IsNotExist(err) { continue }
+		if err != nil || !info.Mode().IsRegular() { left = append(left,name);continue }
+		target, err := os.Lstat(strings.TrimSuffix(backup,updateOldSuffix))
+		if err != nil || !target.Mode().IsRegular() { left=append(left,name);continue }
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) { left = append(left,name) }
 	}
 	if len(left) == 0 {
 		os.Remove(list)

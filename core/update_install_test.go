@@ -118,7 +118,7 @@ func TestInstallZipReplacesFiles(t *testing.T) {
 // 删不掉的旧文件(旧进程还没退出)留在清单里,下次再删;已删掉的从清单里去掉。
 func TestCleanupKeepsUndeletedOldFiles(t *testing.T) {
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"a.exe.old": "1"})
+	writeFiles(t, dir, map[string]string{"a.exe.old": "1", "a.exe": "new"})
 	if err := os.Mkdir(filepath.Join(dir, "busy.exe.old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -201,4 +201,21 @@ func TestCanInstallUpdateNeedsCommBoxExe(t *testing.T) {
 	if _, err := InstallUpdate("x.zip"); err != ErrUpdateUnsupported {
 		t.Fatalf("应返回 ErrUpdateUnsupported, 得到 %v", err)
 	}
+}
+
+func TestAuditInstallLockAndRecoveryBackup(t *testing.T) {
+	dir:=t.TempDir()
+	writeFiles(t,dir,map[string]string{"CommBox.exe":"old","missing.exe.old":"recovery"})
+	pkg:=writeZip(t,[][2]string{{"CommBox.exe","new"}})
+	release,err:=acquireUpdateInstallLock(dir);if err!=nil{t.Fatal(err)}
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("concurrent install accepted")}
+	addOldFiles(dir,[]string{"missing.exe.old"})
+	cleanupUpdateDir(dir)
+	release()
+	cleanupUpdateDir(dir)
+	if got:=readFile(t,filepath.Join(dir,"missing.exe.old"));got!="recovery"{t.Fatal("recovery backup lost")}
+	writeFiles(t,dir,map[string]string{"CommBox.exe.old":"earlier"})
+	if _,err:=installZip(pkg,dir);err==nil{t.Fatal("existing backup overwritten")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe.old"));got!="earlier"{t.Fatal("backup changed")}
+	if got:=readFile(t,filepath.Join(dir,"CommBox.exe"));got!="old"{t.Fatal("program changed")}
 }
