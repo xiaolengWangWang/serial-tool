@@ -234,7 +234,7 @@ func TestVirtualCOMBusyAndProviderExit(t *testing.T) {
 		t.Fatalf("busy error: %v", err)
 	}
 	closed := make(chan struct{}, 1)
-	e.SetOnClosed(func() { closed <- struct{}{} })
+	e.SetOnClosed(func(uint64) { closed <- struct{}{} })
 	windows.CloseHandle(f.h)
 	f.h = windows.InvalidHandle
 	select {
