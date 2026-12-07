@@ -16,7 +16,7 @@
 - PR #21 候选分支同步合并提交：`4327ec7d437d941a1c8f6ac4239110e762048602`
 - PR #23 两项后续 P2 修复合并提交：`d9a12ca4ef2de0cd7df2dacfeab4d9f68a37e402`（Windows TCP 重连 UI 状态、SQLite 管理卷原子发布）
 - PR #24 将最新 main 同步至正式候选分支，合并提交：`9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`
-- 正式候选分支：`release/commbox-v1.1.2`，最新候选构建源码提交 `9d6ac76ddf9e2d8b0ae6311a646562ecc2129652`
+- 正式候选分支：`release/commbox-v1.1.2`，当前分支 HEAD / 最新候选构建提交 `1198d80665a02e0f6d8743f6b4797ba7161e7272`；该提交相对产品代码基线 `9d6ac76ddf9e` 仅变更两份验收 Markdown，未改变产品代码。
 - PR #19 的两条 P2 线程及 PR #23 的两项后续 P2 线程均已回复并解决；Codex 独立代码复核完成且无新增发现。现场验收和正式发布门控仍未完成
 - 正式 Tag：未创建
 - GitHub Release：未发布
