@@ -69,6 +69,7 @@ type FailedBatchDiagnostic struct {
 	FirstEventAt int64 `json:"first_event_at,omitempty"`
 	LastEventAt int64 `json:"last_event_at,omitempty"`
 	Error string `json:"error,omitempty"`
+	ChecksumVerified bool `json:"checksum_verified"`
 }
 
 type DiagnosticReport struct {
