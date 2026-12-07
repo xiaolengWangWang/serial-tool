@@ -7,27 +7,19 @@
 - 仓库：`xiaolengWangWang/serial-tool`
 - CommBox：`v1.1.2`；VirtualCOM：`v0.2.3`（保持独立版本）
 - SQLite：`v1.6.0 / Schema v2`
-- 产品代码初始验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
-- 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
-- 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
-- PR #15：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，已于 2026-12-07 07:11:55 UTC Squash 合并。
-- 产品代码 PR #15 合并提交：`5425709bc4a5667bdbce6bd34e82316af1479a4c`。
-- 文档 PR #16 合并提交：`0951f98813cce48edff1f5a8f0e73f4f0524c240`。
-- 文档 PR #17 合并提交：`f9474f507351dab67b18f23df61c5d65ab9ce8b4`；PR #18 文档更新基线 main HEAD 为该提交，PR #17 合并后 CommBox CI Run `47779749288` 的 Windows 2025、Ubuntu 24.04 均通过。
-- 正式候选分支：`release/commbox-v1.1.2`；最新候选构建提交 `bf000de9ea4a0d6a04724907a9df4994ac833ac3`，以 main 当前基线同步，产品代码未变。
-- CommBox CI Push Run `47762630444`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
-- CommBox CI PR Run `47762639068`：Windows 2025、Ubuntu 24.04 测试与静态检查通过。
-- SQLite v1.6 implementation PR Run `47762639065`：Windows、macOS、Linux Race Detector、Linux Throughput 均通过。
-- Build and release Push Run `47762630461`：Windows x64、macOS Intel / Apple Silicon、Linux AMD64 / ARM64 五平台构建通过；Race Detector 通过。
-- Build and release PR Run `47762639062`：Windows AMD64 构建通过；PR 事件下 Race、Android、Release Job 按条件跳过。Race 已由 Push Run 和 SQLite CI 单独验收。
-- 五个平台 Actions Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact digest 一致、ZIP CRC 全部通过；Windows 完整包和 GUI 包内部 SHA-256 全部匹配；Linux 二进制架构、版本与 SQLite 驱动元数据已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和签名检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
-- 新增关闭重试、Sidecar 持久化失败保护、Lease 清理重试、v2 摘要篡改拒绝和 v1 兼容警告测试；诊断报告删除未计算的分卷 `checksum_verified` 字段并增加回归断言。提交 `6ed800e` 对应 CommBox / SQLite 自动化工作流全部通过。
-- 诊断包对 Sidecar 摘要采用 64 MiB 内存保护上限；超过时记录警告，不影响恢复端 256 MiB 的显式恢复上限。
-- 较早候选提交 `d28535b` 的 Push Run `47771764483`（CommBox CI）和 `47771764398`（五平台构建 + Race）全部通过；其产物已完成 SHA-256、ZIP CRC 和平台元数据核验。最新候选提交 `bf000de` 的 Push Run `47780191735`（CommBox CI）和 `47780191796`（五平台构建 + Race）也全部通过，最新 Artifact ID 与 SHA-256 见《CommBox v1.1.2 正式发布验收记录》。
-- PR #16、PR #17 已合并 main；PR #17 合并后 main CI Run `47779749288` 的 Windows / Ubuntu 均通过。候选分支同步 main 后 CommBox CI Run `47780191735` 和五平台构建 + Race Run `47780191796` 全部通过；最新五个 Artifact ZIP 的 SHA-256 与 GitHub digest 一致、ZIP CRC 全部通过，Windows 7 / 5 项内部 SHA-256 清单匹配，Linux ELF 架构 / Go / SQLite / revision 元数据正确，macOS DMG UDIF 和原生 Runner 检查通过。四种正式发布 scope 的 workflow_dispatch 实际演练仍未完成；Windows/macOS GUI、真实串口、小时级现场存储压力、人工 Sidecar 恢复和独立代码审查仍待完成。
-- v1.1.2 Tag：未创建；GitHub Release：未发布（已重新查询 GitHub Tag / Release 接口，均不存在）。当前五平台产物是 Actions 预览附件，不是正式 Release。
-- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；该分支现用于同步 main 并生成发布候选构建。
-- 本次已合并代码，但尚未正式发版：不创建正式 Tag、不发布正式版本。Release 工作流已修复为仅在最终发布门控通过后创建 Tag。
+- PR #15 产品代码已合并 main；PR #19 P2 修复合并提交：`2ac2843206278d9945347d6326fd1a2a5af75c5d`。
+- PR #16 / #17 / #20 验收文档已合并 main；PR #20 合并提交：`6d25795beb62abbe7340b9cae9104daa1d5f922e`。
+- PR #21 已将最新 main 同步至正式候选分支 `release/commbox-v1.1.2`；候选分支合并提交：`4327ec7d437d941a1c8f6ac4239110e762048602`。
+- PR #19 P2 修复：被动断开按 Session UID 结束会话、旧连接回调按 epoch 隔离；诊断 ZIP 在硬链接不可用时回退到 `O_EXCL` 独占复制，避免覆盖目标文件。
+- PR #19 SQLite v1.6.0 CI Run `47801639570`：Windows、macOS、Linux Race Detector、Go Vet、GUI 桥接 / 冒烟及 Linux Throughput 全部通过。
+- PR #20 合并后 main CommBox CI Run `47805149272`：Windows 2025、Ubuntu 24.04 均通过。
+- PR #21 合并后候选分支 CommBox CI Run `47805226823`：Windows 2025、Ubuntu 24.04 均通过。
+- PR #21 合并后五平台构建与 Race Run `47805226852`：Windows x64、macOS Intel / Apple Silicon、Linux AMD64 / ARM64 和 Linux Race Detector 全部通过。
+- 最新五平台 Artifact ZIP 已下载复核：外层 SHA-256 与 GitHub Artifact Digest 一致、ZIP CRC 全部通过；Windows 完整包 7 项和 GUI 包 5 项 SHA-256 匹配；Linux 架构、版本、Go 1.26.0、SQLite v1.60.1 和 VCS revision 已核对；macOS DMG 由原生 Runner 完成验证、挂载、版本和 codesign 检查。详细 Artifact ID 与摘要见 [CommBox v1.1.2 正式发布验收记录](releases/acceptance-v1.1.2.md)。
+- macOS 使用 ad-hoc 签名，尚未进行 Apple 公证。
+- 四种正式发布 scope（`windows`、`windows-android`、`desktop`、`all`）尚未分别完成 workflow_dispatch 实际演练；Windows / macOS GUI 实机、真实串口 loopback、小时级现场存储压力、人工 Sidecar 恢复和独立发布审查仍待完成。
+- `v1.1.2` Tag：未创建；GitHub Release：未发布。当前五平台产物是 Actions 候选附件，不是正式 Release。
+- 正式发布工作流要求精确分支名 `release/commbox-v1.1.2`；只有全部自动化和人工验收门槛通过，并由发布负责人明确授权，才可运行正式发布门控。最终发布必须满足 `publish=true` 与 `hardware_acceptance_confirmed=true`。
 
 ## 历史实施与性能快照
 
