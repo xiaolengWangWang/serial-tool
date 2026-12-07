@@ -5,11 +5,12 @@
 - SQLite：v1.6.0 / Schema v2
 - 产品代码验证提交：`003046d747abb8e87553737935dfa28d40ec2b2b`
 - 发布门控修复提交：`d0e62a10d20fa7176d085f4730588377584e69de`
-- 最新已验收产品/工作流提交：`d0e62a10d20fa7176d085f4730588377584e69de`
+- 诊断报告修复提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
+- 最新已验收产品代码提交：`6ed800ede982423d6a73027c488923cb0f92cbc3`
 - 审核修复分支：`release/commbox-v1.1.2-audit-fixes`
 - PR：[#15](https://github.com/xiaolengWangWang/serial-tool/pull/15)，Open / Draft，目标分支 main
 - main 验收基线：`c963803c68f67efc467637ed58e6bee789566b15`
-- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；后续 `107ca52` 更新验收文档，`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机，没有修改应用程序代码或 SQLite Schema。PR #15 共 26 个变更文件；后续提交以验收文档更新为主。
+- 产品代码验证提交 `003046d` 相对 main 领先 56 个提交、落后 0 个提交；`d0e62a10` 仅修复 Release 工作流的 Tag 创建时机；`6ed800e` 删除未实际计算的分卷 `checksum_verified` 字段并增加回归测试，不修改 SQLite Schema 或分卷格式。其余后续提交更新验收记录。PR #15 共 26 个变更文件。
 - 独立 PR Review：尚无 Review submission 或 inline review thread
 - 正式 Tag：未创建
 - GitHub Release：未发布
@@ -20,11 +21,11 @@
 
 | 工作流 | Run ID | 结果 |
 | --- | ---: | --- |
-| CommBox CI Push（Windows 2025 / Ubuntu 24.04） | 47759244980 | 通过 |
-| CommBox CI PR（Windows 2025 / Ubuntu 24.04） | 47759251468 | 通过 |
-| SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47759251256 | 通过 |
-| Build and release Push（五平台 + Race Detector） | 47759244947 | 通过 |
-| Build and release PR（Windows AMD64 构建） | 47759251285 | 通过（PR 事件下 Race 按条件跳过） |
+| CommBox CI Push（Windows 2025 / Ubuntu 24.04） | 47762630444 | 通过 |
+| CommBox CI PR（Windows 2025 / Ubuntu 24.04） | 47762639068 | 通过 |
+| SQLite v1.6.0 PR（Windows / macOS / Linux Race / Linux Throughput） | 47762639065 | 通过 |
+| Build and release Push（五平台 + Race Detector） | 47762630461 | 通过 |
+| Build and release PR（Windows AMD64 构建） | 47762639062 | 通过（PR 事件下 Race 按条件跳过） |
 
 自动化回归覆盖：
 - `EngineStore.Close` 在 Recorder 超时后可再次关闭。
@@ -33,6 +34,7 @@
 - Sidecar v2 内容被篡改时 SHA-256 校验拒绝恢复。
 - Sidecar v1 仍可显式恢复，但返回 `checksum_verified=false` 并附带未验证警告。
 - Sidecar 写入上限、超限拒绝和临时文件清理；写入端和恢复端使用同一 256 MiB 上限常量。
+- 诊断 ZIP 不为 SQLite 分卷输出未计算的 SHA-256 状态；Sidecar 摘要保留实际 SHA-256 校验结果。
 - 生产 50 MiB 阈值连续切卷、跨卷查询、归档链与失败批次恢复回归。
 - Windows、Linux、macOS 全量测试；Linux Race Detector；Go Vet；SQLite 吞吐和 UID 基准。
 
@@ -42,25 +44,25 @@
 
 第一轮 26 文件 Diff 审查发现 P1：Windows Build 阶段曾在最终发布门控之前创建正式 Tag。已在提交 `d0e62a10` 修复：Build 阶段仅生成候选安装包；正式 Tag 由最终 Release Job 在 Build、Race、对应 Android Job 和 `hardware_acceptance_confirmed=true` 全部满足后创建。新提交的五平台构建和 Race 已通过。
 
-第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。
+第二项诊断报告问题：分卷报告原先输出固定为 false、但并未计算的 `checksum_verified` 字段，容易误导验收人员。已在 `6ed800e` 删除该字段并增加回归断言；只有 Sidecar 报告保留真实 SHA-256 校验状态。诊断导出对 Sidecar 采用 64 MiB 读取上限，超过时报告警告；显式恢复端仍保留 256 MiB 上限。`6ed800e` 对应 CommBox CI、SQLite CI、五平台构建及 Race 全部通过。
 
 已重新检查 GitHub：`main` 仍为 `c963803c68f67efc467637ed58e6bee789566b15`；`v1.1.2` Tag 和对应 GitHub Release 均不存在。PR #15 仍为 Open / Draft。GitHub Review submission 和 inline review thread 目前均为空；正式独立 Review 仍待完成。
 
 ## 五平台 Actions 构建产物
 
-来源：Build and release Push Run `47759244947`，源码提交 `d0e62a10`。以下为本轮重新下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
+来源：Build and release Push Run `47762630461`，源码提交 `6ed800e`。以下为本轮重新下载后的外层 Artifact ZIP SHA-256，均与 GitHub Artifact 元数据 digest 完全一致，且全部通过 ZIP CRC 检查。
 
 | 平台 | Artifact ID | 大小（bytes） | Artifact ZIP SHA-256 |
 | --- | ---: | ---: | --- |
-| Windows x64 | 16032513827 | 23525167 | `8f405163c4a5032e8e2b7546f880df74fdd8fd7a5a7c67bc63de07b2ba8c790e` |
-| macOS Intel | 16032744576 | 5957651 | `1cbd8dfe81816bc33ea1253ca4c38c539586e13f598b2dd6ef51f298b34052f5` |
-| macOS Apple Silicon | 16033606606 | 5500705 | `15ce8d5183b18081baf2fc1368470998a99014b9131da1c4ba8e59e6701f2c42` |
-| Linux AMD64 | 16033352310 | 7939197 | `955f969ee688d1dca42a3cf703a7c102fa4f8ec24eef3aa0fb8942c313622d40` |
-| Linux ARM64 | 16032753421 | 7489389 | `e941ee05e864edd461757858ef1aa64ceb8f2ee39692c7aa337a2eee5f51d756` |
+| Windows x64 | 16034497217 | 23524818 | `0a557dbaf85606ca627e706d9d7e5a99737a1ef5421330cc00371c781b1d0190` |
+| macOS Intel | 16034796693 | 5960474 | `44d85d51f56d3c19fe701a71d52e944c6f0bb86dcf3a7be85dcfef353ace9934` |
+| macOS Apple Silicon | 16035172080 | 5501146 | `e202094e5490652bbf1f663324069523483ca3bc53077b9f63020ef5940f6804` |
+| Linux AMD64 | 16035311148 | 7939266 | `e7f60364abe68194f768a732e7d086112e6df6b4f745a98926290d5607d77fa7` |
+| Linux ARM64 | 16034542129 | 7489410 | `a3cd809f313f349826d761f56ae81106415282610a6c0d3f52a4c3e58b1` |
 
 产物内容检查：
 - Windows 完整 ZIP：7 项内部 SHA-256 全部匹配；GUI ZIP：5 项清单 SHA-256 全部匹配；两包 CRC 均通过。
-- Windows CommBox GUI / CLI 二进制为 Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`、`GOARCH=amd64`，VCS revision 与 `d0e62a10` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
+- Windows CommBox GUI / CLI 二进制为 Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`、`GOARCH=amd64`，VCS revision 与 `6ed800e` 一致且 `vcs.modified=false`；VirtualCOM GUI / CLI 使用固定模块版本 `v0.0.0-20261002012444-609217e3e6aa`。
 - Linux AMD64 / ARM64 tar.gz 均包含对应架构的静态链接 ELF 二进制和 `CommBox-Manual.md`；架构分别为 x86-64 / AArch64，Go 1.26.0、SQLite `modernc.org/sqlite v1.60.1`，VCS revision 与 `d0e62a10` 一致且工作区干净。Linux AMD64 实际执行 `-version` 返回 `1.1.2`。
 - macOS Intel / Apple Silicon DMG 均具有合法 UDIF `koly` trailer；原生 macOS Runner 已执行 DMG 验证、只读挂载、App 可执行文件、Applications 链接、Info.plist 版本和 codesign 校验。
 - macOS 当前使用 ad-hoc 签名，未进行 Apple 公证。
