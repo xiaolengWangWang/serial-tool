@@ -448,7 +448,11 @@ func (s *EngineStore) rotateIfNeeded(ctx context.Context, force bool) error {
 	defer s.rotationMu.Unlock()
 	// Compression runs outside the mutation lock. Already queued events stay
 	// with the recorder and follow the active volume at the batch boundary.
-	switchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// A production-sized 50 MiB SQLite volume can take longer than a short
+	// interactive lock timeout to finish checkpointing and release the
+	// directory mutation lock, especially on Windows. Keep the rollover
+	// bounded, but allow the full storage operation to complete.
+	switchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	oldPath, err := s.switchVolume(switchCtx, force)
 	cancel()
 	if err != nil || oldPath == "" {
