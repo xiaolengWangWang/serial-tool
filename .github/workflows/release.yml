@@ -200,11 +200,22 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           pattern: release-*
           path: build/release
           merge-multiple: true
+      - name: Check release notes, module changes and Windows executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(sed -n 's/^const Version = "\([0-9.]*\)"/\1/p' core/modes.go)
+          python3 scripts/check_docs.py
+          python3 scripts/check_release.py v1.1.3 build/release/CommBox-$V-Windows-x64.zip
+
       - name: Publish verified artifacts
         env:
           GH_TOKEN: ${{ github.token }}
