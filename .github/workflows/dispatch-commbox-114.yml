@@ -1,0 +1,22 @@
+name: Dispatch confirmed CommBox v1.1.4 desktop release
+on:
+  push:
+    branches: [ci/dispatch-commbox-114]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check verified revision and request the standard release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch=release/commbox-v1.1.4
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha)" = "39043fe35b7c23325cceb88f8b0166e21582c135"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.3
+          gh workflow run release.yml --ref "$branch" -f scope=desktop -f publish=true -f hardware_acceptance_confirmed=true
