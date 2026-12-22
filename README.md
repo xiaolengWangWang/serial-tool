@@ -222,3 +222,13 @@ done
 ```
 
 运行测试:`go test ./...`
+
+## 开源协议与署名说明
+
+本项目采用 [MIT License](LICENSE) 开源，版权归 **xiaolengWangWang** 所有。
+
+你可以自由使用、修改或分发本项目，但请务必：
+
+1. 保留 `LICENSE` 文件及原版权声明（`Copyright (c) 2026 xiaolengWangWang`）；
+2. 在衍生项目、二次开发或改名发布时，请在 README 或软件“关于”页面注明原项目出处：
+   `基于 [serial-tool](https://github.com/xiaolengWangWang/serial-tool) 修改`
