@@ -19,8 +19,8 @@ $baseName = [IO.Path]::GetFileNameWithoutExtension($source)
 
 $guiZip = Join-Path $output ($baseName + '-GUI.zip')
 
-$guiNames = @('CommBox.exe', 'README-Windows.txt', 'VirtualCOM使用说明.md', 'CommBox使用手册.md')
-$expectedNames = @('CommBox.exe', 'CommBox-CLI.exe', 'VirtualCOM-GUI.exe', 'VirtualCOM.exe', 'README-Windows.txt', 'VirtualCOM使用说明.md', 'CommBox使用手册.md', 'SHA256SUMS.txt')
+$guiNames = @('CommBox.exe', 'LICENSE', 'README-Windows.txt', 'VirtualCOM使用说明.md', 'CommBox使用手册.md')
+$expectedNames = @('CommBox.exe', 'LICENSE', 'CommBox-CLI.exe', 'VirtualCOM-GUI.exe', 'VirtualCOM.exe', 'README-Windows.txt', 'VirtualCOM使用说明.md', 'CommBox使用手册.md', 'SHA256SUMS.txt')
 
 function Get-StreamHash {
     param([IO.Stream]$Stream)

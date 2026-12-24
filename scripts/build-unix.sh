@@ -15,7 +15,7 @@ case "$os" in
     test "$("$output" -version)" = "$version"
     chmod 755 "$output"
     git show 'HEAD:docs/CommBox使用手册.md' > build/release/CommBox-Manual.md
-    tar -czf "build/release/CommBox-$version-Linux-$arch.tar.gz" -C build/release "commbox-linux-$arch" 'CommBox-Manual.md'
+    tar -czf "build/release/CommBox-$version-Linux-$arch.tar.gz" -C build/release "commbox-linux-$arch" 'CommBox-Manual.md' -C ../.. LICENSE
     ;;
   darwin)
     case "$arch" in arm64) chip=AppleSilicon;; amd64) chip=Intel;; *) exit 1;; esac
@@ -28,6 +28,7 @@ case "$os" in
     cp resources/CommBox.icns "$app/Contents/Resources/CommBox.icns"
     git show 'HEAD:docs/CommBox使用手册.md' > "$app/Contents/Resources/CommBox使用手册.md"
     CGO_ENABLED=1 go build -trimpath -ldflags='-s -w' -o "$app/Contents/MacOS/CommBox" ./apps/macos
+    cp LICENSE "$app/Contents/Resources/LICENSE"
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict "$app"
     ln -s /Applications "$stage/Applications"
